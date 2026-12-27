@@ -1,21 +1,94 @@
 #pragma once
 #include "design.h"
 #include <windows.h>
+#include <objidl.h>
 #include <gdiplus.h>
+#include <cstring>
 namespace relay {
 namespace G=Gdiplus;
 inline G::Color rgb(C c){return G::Color(0xff000000u|c);}
 inline COLORREF native(C c){return RGB(c>>16,(c>>8)&255,c&255);}
 inline C fromNative(COLORREF c){return RGB(GetBValue(c),GetGValue(c),GetRValue(c));}
+// Decode only the small set of thumbnails currently in use. GDI+ needs
+// each stream to stay alive until the corresponding bitmap is destroyed.
+struct ArtCache {
+    struct Slot {
+        Id id=0;
+        IStream* stream=nullptr;
+        G::Bitmap* image=nullptr;
+        void clear(){
+            delete image;image=nullptr;
+            if(stream)stream->Release();
+            stream=nullptr;id=0;
+        }
+        ~Slot(){clear();}
+    };
+    Slot slots[28];
+    unsigned cursor=0;
+    const unsigned char* bytes=nullptr;
+    unsigned length=0;
+    ArtCache(){
+        auto module=GetModuleHandleW(nullptr);
+        HRSRC r=FindResourceW(module,MAKEINTRESOURCEW(102),RT_RCDATA);
+        if(!r)return;
+        auto size=SizeofResource(module,r);if(size!=artwork::bytes)return;
+        HGLOBAL data=LoadResource(module,r);if(!data)return;
+        bytes=static_cast<const unsigned char*>(LockResource(data));length=size;
+    }
+    ArtCache(const ArtCache&)=delete;
+    ArtCache& operator=(const ArtCache&)=delete;
+    G::Bitmap* fetch(const Art& a){
+        for(auto& s:slots)if(s.id==a.id)return s.image;
+        if(!bytes||a.offset>length||!a.length||a.length>length-a.offset)return nullptr;
+        Slot& s=slots[cursor++%28];s.clear();
+        HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,a.length);
+        if(!mem)return nullptr;
+        auto out=GlobalLock(mem);if(!out){GlobalFree(mem);return nullptr;}
+        std::memcpy(out,bytes+a.offset,a.length);GlobalUnlock(mem);
+        if(FAILED(CreateStreamOnHGlobal(mem,TRUE,&s.stream))){GlobalFree(mem);return nullptr;}
+        s.image=G::Bitmap::FromStream(s.stream);
+        if(!s.image||s.image->GetLastStatus()!=G::Ok||!s.image->GetWidth()||
+           s.image->GetWidth()!=s.image->GetHeight()||s.image->GetWidth()>128){
+            s.clear();return nullptr;
+        }
+        s.id=a.id;return s.image;
+    }
+    HBITMAP menuIcon(Id game,int size){
+        auto c=GetSysColor(COLOR_MENU);
+        bool light=luminance(fromNative(c))>.45;
+        G::Bitmap* image=fetch(artwork::marks[(game==valorant?1:0)+(light?2:0)]);
+        if(!image)return nullptr;
+        G::Bitmap small(size,size,PixelFormat32bppPARGB);
+        {
+            G::Graphics graphics(&small);graphics.Clear(G::Color(0,0,0,0));
+            graphics.SetInterpolationMode(G::InterpolationModeHighQualityBicubic);
+            if(graphics.DrawImage(image,0,0,size,size)!=G::Ok)return nullptr;
+        }
+        HBITMAP result=nullptr;
+        return small.GetHBITMAP(G::Color(0,0,0,0),&result)==G::Ok?result:nullptr;
+    }
+};
 struct WinCanvas final:Canvas {
+    ArtCache& cache;
     G::Graphics g;
     G::FontFamily normal{L"Segoe UI"},bold{L"Segoe UI Semibold"};
     G::GraphicsState state{};
-    WinCanvas(HDC dc,float scale):g(dc){
+    WinCanvas(HDC dc,float scale,ArtCache& assets):cache(assets),g(dc){
         g.SetPageUnit(G::UnitPixel);g.ScaleTransform(scale,scale);
         g.SetSmoothingMode(G::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(G::TextRenderingHintClearTypeGridFit);
         g.Clear(rgb(bg));
+    }
+    bool image(const Art& a,int x,int y,int size)override{
+        auto* img=cache.fetch(a);if(!img)return false;
+        auto interpolation=g.GetInterpolationMode();
+        auto offsets=g.GetPixelOffsetMode();
+        g.SetInterpolationMode(G::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(G::PixelOffsetModeHalf);
+        G::ImageAttributes attr;attr.SetWrapMode(G::WrapModeTileFlipXY);
+        auto status=g.DrawImage(img,G::Rect(x,y,size,size),0,0,int(img->GetWidth()),int(img->GetHeight()),G::UnitPixel,&attr);
+        g.SetPixelOffsetMode(offsets);g.SetInterpolationMode(interpolation);
+        return status==G::Ok;
     }
     static void rounded(G::GraphicsPath& p,float x,float y,float w,float h,float r){
         if(r<=0){p.AddRectangle(G::RectF(x,y,w,h));return;}

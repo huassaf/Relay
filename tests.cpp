@@ -194,6 +194,74 @@ void realDirs(){
     std::cout<<"1,000 real temporary directory exchanges preserved identities and contents.\n";
 }
 #endif
+void icons(){
+    std::map<Id,bool> ids;unsigned length=0;
+    auto check=[&](const Art& a){
+        assert(a.offset==length&&a.length>0&&a.id>5&&ids.emplace(a.id,true).second);
+        assert(a.game==league||a.game==valorant);
+        assert(searchKey(a.name)==a.key);
+        length+=a.length;
+    };
+    for(const auto& a:artwork::marks){check(a);assert(!validIcon(a.id));}
+    Gallery picker;int counts[3]{};
+    for(const auto& a:artwork::characters){
+        check(a);assert(portrait(a.id)==&a&&validIcon(a.id));++counts[a.game];
+        picker.open(a.id,a.game==league?valorant:league);
+        assert(picker.game==a.game&&picker.current().query.empty());
+        bool visible=false;
+        for(int i=0;i<Gallery::pageSize;++i)if(picker.slot(i)==&a)visible=true;
+        assert(visible);
+        picker.search(a.name);assert(picker.slot(0)==&a&&picker.page()==0);
+        picker.search(a.key);assert(picker.slot(0)==&a);
+    }
+    assert(length==artwork::bytes&&counts[league]>=173&&counts[valorant]>=30);
+    for(Id id=0;id<6;++id)assert(validIcon(id)&&!portrait(id));
+    for(auto game:{league,valorant}){
+        picker.open(2,game);
+        assert(picker.game==game&&int(picker.results.size())==counts[game]);
+        assert(!picker.slot(-1)&&!picker.slot(Gallery::pageSize));
+        picker.turn(-1);assert(picker.page()==picker.pages()-1);
+        assert(!picker.slot(counts[game]-picker.current().first));
+        picker.group(allGames^game);picker.group(game);assert(picker.page()==picker.pages()-1);
+        picker.turn(1);assert(picker.page()==0);
+        picker.search(L"!!!");assert(picker.results.empty());
+        picker.search(L"no such character");picker.turn(1);
+        assert(picker.results.empty()&&!picker.slot(0)&&!picker.pages());
+    }
+    picker.open(3,allGames);
+    for(auto s:{L"Dr Mundo",L"belveth",L"  CHO'GATH",L"nunu and willump",L"kAi  Sa"}){
+        picker.search(s);assert(picker.results.size()==1);
+    }
+    assert(picker.slot(0)->id==65681);
+    picker.group(valorant);picker.search(L"kay/o");assert(picker.slot(0)->id==23076283);
+    picker.search(L"kayo");picker.group(league);
+    assert(picker.slot(0)->id==65681&&picker.current().query==L"kAi  Sa");
+    picker.group(valorant);assert(picker.slot(0)->id==23076283&&picker.current().query==L"kayo");
+    picker.search(L"ett");assert(picker.slot(0)->id==28169796);
+    picker.open(1,0);assert(picker.game==league&&picker.groups[1].query.empty());
+
+    Mem st;Engine e(st);defaults(e);Catalog c=e.c;
+    auto orig=encode(c);c.find(1)->iconId=65639;
+    assert(encode(c)[3]=='3'&&decode(encode(c),c)&&c.get(1)->iconId==65639&&!c.get(1)->tags.any());
+    c.find(1)->iconId=0;assert(encode(c)==orig);
+    c.find(1)->tags={allGames,{L"Main"}};auto tagged=encode(c);
+    c.find(1)->iconId=65639;c.find(2)->iconId=28169796;
+    auto bytes=encode(c);assert(bytes[3]=='3'&&e.write(c)==Result::ok);
+    assert(e.select(2)==Result::ok&&e.select(1)==Result::ok&&encode(st.saved)==bytes);
+    Catalog pending=c;pending.pending=2;
+    assert(e.write(pending)==Result::ok&&e.rename(0,1,pending.get(1)->key)==Result::ok);
+    Engine restart(st);restart.c=st.saved;
+    assert(restart.recover()==Result::ok&&encode(restart.c)==bytes);
+    c.find(2)->hidden=true;Catalog archived;
+    assert(decode(encode(c),archived)&&archived.get(2)->hidden&&archived.get(2)->iconId==28169796);
+    for(auto badId:{6u,artwork::marks[1].id,0xffffffffu}){
+        auto bad=c;bad.find(1)->iconId=badId;
+        assert(!validIcon(badId)&&!valid(bad)&&!decode(encode(bad),archived));
+    }
+    for(auto& a:c.items)a.iconId=0;
+    c.find(2)->hidden=false;assert(encode(c)==tagged);
+    std::cout<<counts[league]+counts[valorant]<<" searchable portraits, paging, saved icons and recovery passed.\n";
+}
 void tagging(){
     Tags tags;
     assert(parseTags(L" Main , Mid lane,  main, , R&D,Ranked,",allGames,tags)==TagError::none);
@@ -250,7 +318,7 @@ void tagging(){
     std::cout<<"Tag validation, filtering, migration, recovery and "<<b.size()<<"-byte full catalog passed.\n";
 }
 int main(){
-    tagging();basic();faults();health();fuzz();
+    icons();tagging();basic();faults();health();fuzz();
     Mem st;Engine en(st);defaults(en);
     for(int i=0;i<10000;i++){assert(en.select(i%2?1:2)==Result::ok);verify(en);}
     std::cout<<"10,000 simulated switches passed.\n";

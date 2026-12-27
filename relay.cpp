@@ -12,7 +12,7 @@ constexpr wchar_t winClass[]=L"Relay.ProfileSwitcher.9B15448D";
 constexpr wchar_t titleText[]=L"Relay";
 constexpr UINT trayCallback=WM_APP+2,showExisting=WM_APP+3;
 constexpr UINT_PTR waitTimer=1,scanTimer=2,scanLimit=3,updateTimer=4,cleanupTimer=5;
-enum class Page { home, form, settings, archived, waiting };
+enum class Page { home, form, settings, archived, waiting, gallery };
 inline Time now(){return static_cast<Time>(std::time(nullptr));}
 inline W explain(Result r){
     switch(r){
@@ -50,7 +50,9 @@ struct App {
     Engine engine{disk};
     Catalog& c=engine.c;
     Surface main,fly;
-    HWND edit=nullptr,tagEdit=nullptr;
+    ArtCache artCache;
+    Gallery picker;
+    HWND edit=nullptr,tagEdit=nullptr,queryEdit=nullptr;
     HFONT editFont=nullptr;
     HBRUSH editBg=nullptr;
     HICON small=nullptr,large=nullptr;
@@ -86,10 +88,12 @@ struct App {
         main.refresh();fly.refresh();
         if(edit)InvalidateRect(edit,nullptr,TRUE);
         if(tagEdit)InvalidateRect(tagEdit,nullptr,TRUE);
+        if(queryEdit)InvalidateRect(queryEdit,nullptr,TRUE);
     }
     int height()const{
         if(page==Page::waiting)return 399;
         if(page==Page::form)return View::formH(editing.id!=0);
+        if(page==Page::gallery)return View::galleryHeight;
         if(page==Page::archived)return 546;
         if(page==Page::settings)return 640;
         return View::homeH(int(rows.size()));
@@ -106,24 +110,27 @@ struct App {
         int y=first?(r.top+r.bottom-h)/2:orig.top;
         x=std::max<int>(r.left,std::min<int>(r.right-w,x));y=std::max<int>(r.top,std::min<int>(r.bottom-h,y));
         if(!IsIconic(main.h))SetWindowPos(main.h,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
-        if(page==Page::form){
+        if(page==Page::form||page==Page::gallery){
             HFONT old=editFont;
             editFont=CreateFontW(-main.px(16),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-            for(HWND input:{edit,tagEdit}){
+            for(HWND input:{edit,tagEdit,queryEdit}){
+                bool search=input==queryEdit;
                 SendMessageW(input,WM_SETFONT,reinterpret_cast<WPARAM>(editFont),TRUE);
-                int top=View::inputTop(editing.id!=0,input==tagEdit);
-                SetWindowPos(input,HWND_TOP,main.px(36),main.px(top+9),main.px(438),main.px(23),SWP_NOACTIVATE|SWP_SHOWWINDOW);
+                if(search!=(page==Page::gallery)){ShowWindow(input,SW_HIDE);continue;}
+                int y=search?View::queryY:View::inputTop(editing.id!=0,input==tagEdit)+9;
+                SetWindowPos(input,HWND_TOP,main.px(search?View::queryX:36),main.px(y),
+                    main.px(search?View::queryW:438),main.px(23),SWP_NOACTIVATE|SWP_SHOWWINDOW);
             }
             if(old)DeleteObject(old);
-        }else for(HWND input:{edit,tagEdit})ShowWindow(input,SW_HIDE);
+        }else for(HWND input:{edit,tagEdit,queryEdit})ShowWindow(input,SW_HIDE);
         main.refresh();
     }
     void collect(){
         rows.clear();ids.clear();trayRows.clear();trayIds.clear();hiddenRows.clear();hiddenIds.clear();
         for(auto& a:c.items){
             auto n=notice(a,now(),engine.healthy(a.id));
-            Row row{a.name,regions[a.region],int(a.landscape),a.id==c.current,statusText(n),a.tags};
+            Row row{a.name,regions[a.region],int(a.iconId),a.id==c.current,statusText(n),a.tags};
             if(a.hidden){hiddenRows.push_back(std::move(row));hiddenIds.push_back(a.id);continue;}
             if(matchesTag(a.tags,filter)){rows.push_back(row);ids.push_back(a.id);}
             trayRows.push_back(std::move(row));trayIds.push_back(a.id);
@@ -150,6 +157,7 @@ struct App {
             return _wcsicmp(a.c_str(),b.c_str())<0;
         });
         HMENU menu=CreatePopupMenu();if(!menu)return;
+        HBITMAP marks[2]{};
         for(size_t i=0;i<options.size();i++){
             if(i==1||i==firstCustom)AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
             W label;
@@ -159,10 +167,17 @@ struct App {
                 for(auto ch:options[i]){if(ch==L'&')label+=L'&';label+=ch;}
             }
             AppendMenuW(menu,MF_STRING|(sameName(filter,options[i])?MF_CHECKED:0),i+1,label.c_str());
+            if(i>0&&i<firstCustom){
+                HBITMAP icon=marks[i-1]=artCache.menuIcon(gameBit(options[i]),main.px(16));
+                if(icon){
+                    MENUITEMINFOW item{};item.cbSize=sizeof(item);item.fMask=MIIM_BITMAP;item.hbmpItem=icon;
+                    SetMenuItemInfoW(menu,UINT(i+1),FALSE,&item);
+                }
+            }
         }
         POINT pt{main.px(196),main.px(120)};ClientToScreen(main.h,&pt);
         UINT pick=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_LEFTALIGN,pt.x,pt.y,main.h,nullptr);
-        DestroyMenu(menu);
+        DestroyMenu(menu);for(auto bmp:marks)if(bmp)DeleteObject(bmp);
         if(pick&&pick<=options.size())setFilter(options[pick-1]);
     }
     W describe(const Account& a){
@@ -182,8 +197,9 @@ struct App {
             HDC buffer=CreateCompatibleDC(out);HBITMAP bitmap=CreateCompatibleBitmap(out,w,h);
             HGDIOBJ old=SelectObject(buffer,bitmap);
             {
-                WinCanvas canvas(buffer,s.scale);View v(canvas,s.hover,s.focus);
+                WinCanvas canvas(buffer,s.scale,artCache);View v(canvas,s.hover,s.focus);
                 if(&s==&fly)v.popup(trayRows,s.offset);
+                else if(page==Page::gallery)v.gallery(picker,editing.iconId,GetFocus()==queryEdit);
                 else if(page==Page::form){
                     auto a=c.get(editing.id);
                     v.form(editing,c.items.empty(),a&&a->id==c.current,scanning,
@@ -201,7 +217,8 @@ struct App {
     void view(Page target,bool keepInput=false){
         if(target!=Page::settings)stopDownload();
         page=target;main.clear();main.offset=0;detail.clear();
-        if(target!=Page::form&&(GetFocus()==edit||GetFocus()==tagEdit))SetFocus(main.h);
+        if((target!=Page::form&&(GetFocus()==edit||GetFocus()==tagEdit))||
+           (target!=Page::gallery&&GetFocus()==queryEdit))SetFocus(main.h);
         resize();
         if(target==Page::form){
             if(!keepInput){
@@ -210,8 +227,18 @@ struct App {
             }
             SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);
         }
+        if(target==Page::gallery)focusSearch();
         if(target==Page::home)for(int i=0;i<int(ids.size());i++)if(ids[i]==c.current)main.offset=(i/visibleRows)*visibleRows;
         main.refresh();
+    }
+    void focusSearch(){
+        main.clear();
+        SetWindowTextW(queryEdit,picker.current().query.c_str());
+        SetFocus(queryEdit);SendMessageW(queryEdit,EM_SETSEL,0,-1);
+        main.refresh();
+    }
+    void leavePicker(){
+        view(Page::form,true);SetFocus(main.h);main.focus=chooseIcon;main.refresh();
     }
     void home(){if(c.items.empty()){editing={};view(Page::form);}else view(Page::home);}
     void restore(){
@@ -219,6 +246,7 @@ struct App {
         if(!IsWindowVisible(main.h)||IsIconic(main.h))ShowWindow(main.h,SW_RESTORE);
         ShowWindow(main.h,SW_SHOW);resize();SetForegroundWindow(main.h);
         if(page==Page::form)SetFocus(edit);
+        if(page==Page::gallery)SetFocus(queryEdit);
         collect();
     }
     bool store(Catalog next){
@@ -242,7 +270,7 @@ struct App {
     }
     void popup(){
         if(!ready||performing)return;
-        if(page==Page::waiting||ids.empty()||(page==Page::form&&IsWindowVisible(main.h))){restore();return;}
+        if(page==Page::waiting||ids.empty()||((page==Page::form||page==Page::gallery)&&IsWindowVisible(main.h))){restore();return;}
         if(IsWindowVisible(fly.h)){ShowWindow(fly.h,SW_HIDE);return;}
         collect();fly.clear();fly.offset=0;
         RECT anchor{};NOTIFYICONIDENTIFIER ref{};ref.cbSize=sizeof(ref);ref.hWnd=main.h;ref.uID=1;
@@ -466,7 +494,7 @@ struct App {
         }
         if(!editing.id){startRequest(editing);return;}
         Catalog next=c;auto a=next.find(editing.id);if(!a)return;
-        a->name=editing.name;a->landscape=editing.landscape;a->region=editing.region;a->tags=editing.tags;
+        a->name=editing.name;a->iconId=editing.iconId;a->region=editing.region;a->tags=editing.tags;
         if(store(next))home();
     }
     void setMark(bool verified){
@@ -481,6 +509,9 @@ struct App {
         }
     }
     void turnPage(Surface& s,int amount){
+        if(&s==&main&&page==Page::gallery){
+            picker.turn(amount);s.clear();s.refresh();return;
+        }
         int count=int(&s==&fly?trayRows.size():page==Page::archived?hiddenRows.size():rows.size());
         int num=(count+visibleRows-1)/visibleRows;
         if(num<2)return;
@@ -497,6 +528,20 @@ struct App {
         if(id==closeApp){close();return;}
         if(id==cancelWait&&page==Page::waiting){cancelRequest();return;}
         if(page==Page::waiting)return;
+        if(page==Page::gallery && &s==&main){
+            if(id==back){leavePicker();return;}
+            if(id==championTab||id==agentTab){
+                picker.group(id==championTab?league:valorant);focusSearch();return;
+            }
+            if(id==searchField){SetFocus(queryEdit);return;}
+            if(id==clearSearch){picker.search(L"");focusSearch();return;}
+            if(id>=tileBase&&id<tileBase+Gallery::pageSize){
+                if(auto* image=picker.slot(id-tileBase)){editing.iconId=image->id;leavePicker();}
+            }else if(id>=colorBase&&id<colorBase+6){
+                editing.iconId=Id(id-colorBase);leavePicker();
+            }
+            return;
+        }
         if(id==filterTags&&page==Page::home){chooseFilter();return;}
         const auto& choices=&s==&fly?trayIds:ids;
         if(id>=pickBase&&id<pickBase+int(choices.size())){
@@ -534,7 +579,7 @@ struct App {
         }
         if(id==add){
             if(c.items.size()>=limit){note(L"This version supports 50 local profiles, including archived ones.");return;}
-            editing={};editing.landscape=Id(c.items.size()%6);
+            editing={};editing.iconId=Id(c.items.size()%6);
             editing.region=c.items.size()==1&&c.items.front().region==0?1:0;
             view(Page::form);return;
         }
@@ -542,7 +587,9 @@ struct App {
             if(id==save){saveForm();return;}
             if(id==field||id==tagField){SetFocus(id==field?edit:tagEdit);return;}
             if(id==gameBase||id==gameBase+1)editing.tags.games^=1u<<(id-gameBase);
-            if(id>=colorBase&&id<colorBase+6)editing.landscape=id-colorBase;
+            if(id==chooseIcon){
+                picker.open(editing.iconId,editing.tags.games);view(Page::gallery);return;
+            }
             if(id>=regionBase&&id<regionBase+5)editing.region=id-regionBase;
             if(id==runCheck&&editing.id==c.current&&!scanning)check(true);
             if(id==markMfa||id==clearMark)setMark(id==markMfa);
@@ -590,7 +637,9 @@ struct App {
             return;
         }
         if(key==VK_RETURN||key==VK_SPACE){
-            if(input)act(s,save);
+            if(input==searchField){
+                if(picker.slot(0))act(s,tileBase);
+            }else if(input)act(s,save);
             else if(s.focus)act(s,s.focus);
             else if(&s==&main&&page==Page::form)act(s,save);
             return;
@@ -600,19 +649,23 @@ struct App {
         for(auto& h:s.hits){
             if(&s==&main&&page==Page::form){
                 if(h.id==regionBase)order.push_back(field);
-                if(h.id==colorBase)order.push_back(tagField);
+                if(h.id==chooseIcon)order.push_back(tagField);
             }
             order.push_back(h.id);
         }
         if(order.empty())return;
         auto it=std::find(order.begin(),order.end(),input?input:s.focus);
         int n=int(order.size());int i=it==order.end()?(reverse?n-1:0):(int(it-order.begin())+(reverse?-1:1)+n)%n;
-        s.focus=order[i];SetFocus(s.focus==field?edit:s.focus==tagField?tagEdit:s.h);s.refresh();
+        s.focus=order[i];SetFocus(s.focus==field?edit:s.focus==tagField?tagEdit:s.focus==searchField?queryEdit:s.h);s.refresh();
     }
     bool pretranslate(const MSG& m){
         if(m.message!=WM_KEYDOWN||!ready||performing)return false;
-        if(m.hwnd!=edit&&m.hwnd!=tagEdit&&m.hwnd!=main.h&&m.hwnd!=fly.h)return false;
-        int text=m.hwnd==edit?field:m.hwnd==tagEdit?tagField:noAction;WPARAM k=m.wParam;
+        if(m.hwnd!=edit&&m.hwnd!=tagEdit&&m.hwnd!=queryEdit&&m.hwnd!=main.h&&m.hwnd!=fly.h)return false;
+        int text=m.hwnd==edit?field:m.hwnd==tagEdit?tagField:m.hwnd==queryEdit?searchField:noAction;WPARAM k=m.wParam;
+        if(page==Page::gallery&&m.hwnd!=fly.h){
+            if(k==VK_PRIOR||k==VK_NEXT){turnPage(main,k==VK_PRIOR?-1:1);return true;}
+            if(k=='F'&&(GetKeyState(VK_CONTROL)&0x8000)){focusSearch();return true;}
+        }
         if(k==VK_TAB||k==VK_RETURN||k==VK_ESCAPE||(!text&&(k==VK_SPACE||k==VK_UP||k==VK_DOWN||k==VK_LEFT||k==VK_RIGHT))){
             if(!(m.lParam&(1<<30))||k==VK_TAB)keys(m.hwnd==fly.h?fly:main,k,text);
             return true;
@@ -681,13 +734,17 @@ struct App {
             return 0;
         }
         case WM_MOUSEWHEEL:
-            if(isFly||page==Page::home||page==Page::archived)turnPage(s,GET_WHEEL_DELTA_WPARAM(w)>0?-1:1);
+            if(isFly||page==Page::home||page==Page::archived||page==Page::gallery)turnPage(s,GET_WHEEL_DELTA_WPARAM(w)>0?-1:1);
             return 0;
         case WM_COMMAND:
-            if((reinterpret_cast<HWND>(l)==edit||reinterpret_cast<HWND>(l)==tagEdit)&&(HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS))main.refresh();
+            if(page==Page::gallery&&reinterpret_cast<HWND>(l)==queryEdit&&HIWORD(w)==EN_CHANGE){
+                wchar_t query[65]{};GetWindowTextW(queryEdit,query,65);
+                picker.search(query);main.clear();main.refresh();return 0;
+            }
+            if((reinterpret_cast<HWND>(l)==edit||reinterpret_cast<HWND>(l)==tagEdit||reinterpret_cast<HWND>(l)==queryEdit)&&(HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS))main.refresh();
             break;
         case WM_CTLCOLOREDIT:
-            if(reinterpret_cast<HWND>(l)==edit||reinterpret_cast<HWND>(l)==tagEdit){
+            if(reinterpret_cast<HWND>(l)==edit||reinterpret_cast<HWND>(l)==tagEdit||reinterpret_cast<HWND>(l)==queryEdit){
                 auto dc=reinterpret_cast<HDC>(w);SetTextColor(dc,native(hi));SetBkColor(dc,native(panel));
                 return reinterpret_cast<LRESULT>(editBg);
             }
@@ -761,7 +818,10 @@ struct App {
             reinterpret_cast<HMENU>(1001),module,nullptr);
         tagEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_LEFT|ES_AUTOHSCROLL|WS_TABSTOP,0,0,0,0,main.h,
             reinterpret_cast<HMENU>(1002),module,nullptr);
-        if(!edit||!tagEdit)return false;
+        queryEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_LEFT|ES_AUTOHSCROLL|WS_TABSTOP,0,0,0,0,main.h,
+            reinterpret_cast<HMENU>(1003),module,nullptr);
+        if(!edit||!tagEdit||!queryEdit)return false;
+        SendMessageW(queryEdit,EM_SETLIMITTEXT,64,0);
         SendMessageW(edit,EM_SETLIMITTEXT,30,0);
         SendMessageW(tagEdit,EM_SETLIMITTEXT,512,0);
         int round=2;

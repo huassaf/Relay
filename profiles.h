@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cwctype>
 #include <algorithm>
+#include "gallery.h"
 
 namespace relay {
 using W=std::wstring;
@@ -36,7 +37,7 @@ struct Account {
     Id id=0;
     Key key;
     W name;
-    Id region=0, landscape=0;
+    Id region=0, iconId=0;
     bool hidden=false;
     Prompt seen=Prompt::unknown;
     Time verified=0;
@@ -142,7 +143,7 @@ inline bool valid(const Catalog& c){
     if(!cur||cur->hidden)return false;
     if(c.pending&&(!c.get(c.pending)||c.get(c.pending)->hidden||c.pending==c.current))return false;
     for(auto& a:c.items){
-        if(!a.id||a.id>999999||!a.key.file||!goodName(a.name)||a.region>=5||a.landscape>=6
+        if(!a.id||a.id>999999||!a.key.file||!goodName(a.name)||a.region>=5||!validIcon(a.iconId)
           ||Id(a.seen)>2||a.verified>32503680000ULL||!validTags(a.tags))return false;
         for(auto& b:c.items)if(&a!=&b && (a.id==b.id||a.key==b.key||sameName(a.name,b.name)))return false;
     }
@@ -157,19 +158,20 @@ inline Id crc(const Bytes& b,size_t n){
     }
     return ~c;
 }
-constexpr Id originalCatalog=0x31594c52,taggedCatalog=0x32594c52;
+constexpr Id originalCatalog=0x31594c52,taggedCatalog=0x32594c52,portraitCatalog=0x33594c52;
 inline Bytes encode(const Catalog& c){
     Bytes b;
     auto put=[&](uint64_t x,int n=4){for(int i=0;i<n;++i)b.push_back((x>>(8*i))&255);};
     auto str=[&](const W& x){put(x.size());for(wchar_t ch:x)put(ch,2);};
-    // Preserve 1.0.x byte-for-byte until an account has a tag.
+    // Write the oldest format that represents this set of profiles.
     bool tagged=std::any_of(c.items.begin(),c.items.end(),[](const Account& a){return a.tags.any();});
-    put(tagged?taggedCatalog:originalCatalog);put(c.current);put(c.pending);put(c.theme);put(c.accent);
+    bool usesArt=std::any_of(c.items.begin(),c.items.end(),[](const Account& a){return a.iconId>=6;});
+    put(usesArt?portraitCatalog:tagged?taggedCatalog:originalCatalog);put(c.current);put(c.pending);put(c.theme);put(c.accent);
     put(c.tray);put(c.detect);str(c.launcher);put(c.items.size());
     for(auto& a:c.items){
         put(a.id);put(a.key.volume);put(a.key.file,8);str(a.name);
-        put(a.region);put(a.landscape);put(a.hidden);put(Id(a.seen));put(a.verified,8);
-        if(tagged){
+        put(a.region);put(a.iconId);put(a.hidden);put(Id(a.seen));put(a.verified,8);
+        if(tagged||usesArt){
             put(a.tags.games);put(a.tags.custom.size());
             for(const auto& tag:a.tags.custom)str(tag);
         }
@@ -190,15 +192,16 @@ inline bool decode(const Bytes& b,Catalog& out){
         return s;
     };
     auto format=read();
-    if(format!=originalCatalog&&format!=taggedCatalog)return false;
+    if(format!=originalCatalog&&format!=taggedCatalog&&format!=portraitCatalog)return false;
     c.current=Id(read());c.pending=Id(read());c.theme=Id(read());c.accent=Id(read());
     c.tray=bit();c.detect=bit();c.launcher=str(1024);auto count=read();
     if(count>limit||!good)return false;
     for(size_t i=0;i<count;i++){
         Account a; a.id=Id(read());a.key.volume=Id(read());a.key.file=read(8);
-        a.name=str(30);a.region=Id(read());a.landscape=Id(read());a.hidden=bit();
+        a.name=str(30);a.region=Id(read());a.iconId=Id(read());a.hidden=bit();
         a.seen=Prompt(read());a.verified=read(8);
-        if(format==taggedCatalog){
+        if(format!=portraitCatalog&&a.iconId>=6)return false;
+        if(format!=originalCatalog){
             a.tags.games=Id(read());auto size=read();
             if(!good||size>maxTags)return false;
             for(size_t j=0;j<size;++j)a.tags.custom.push_back(str(maxTagChars));
@@ -280,7 +283,7 @@ struct Engine {
     Result addAccount(Account a,Id& added){
         added=0;
         if(c.pending)return Result::recovery;
-        if(c.items.size()>=limit||!goodName(a.name)||!unique(c,a.name)||a.region>=5||a.landscape>=6||!validTags(a.tags))
+        if(c.items.size()>=limit||!goodName(a.name)||!unique(c,a.name)||a.region>=5||!validIcon(a.iconId)||!validTags(a.tags))
             return Result::invalid;
         auto q=s.quiet();if(q!=Result::ok)return q;
         if(c.current&&!healthy(c.current))return Result::wrongFolder;

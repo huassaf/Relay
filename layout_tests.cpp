@@ -7,6 +7,9 @@ struct Audit final:Canvas{
     int clips=0,w=0,h=0;
     Audit(int width,int height):w(width),h(height){}
     void box(float x,float y,float a,float b,float,C,C)override{assert(x>=0&&y>=0&&a>0&&b>0&&x+a<=w&&y+b<=h);}
+    bool image(const Art& a,int x,int y,int d)override{
+        assert(a.length&&x>=0&&y>=0&&d>0&&x+d<=w&&y+d<=h);return true;
+    }
     void clip(float,float,float,float,float)override{assert(clips==0);++clips;}
     void unclip()override{assert(clips==1);--clips;}
     void grad(float,float,float,float,C,C)override{assert(clips);}
@@ -53,9 +56,21 @@ int main(){
             Audit f(trayW,View::popupH(cases));View fv(f);fv.popup(cases,0);f.check(fv);
             pages+=2;
         }
-        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.1.0");s.check(sv);pages++;
+        for(Id game:{league,valorant}){
+            Gallery data;data.open(0,game);
+            auto render=[&](Id selected,bool typing){
+                Audit a(width,View::galleryHeight);View v(a);
+                v.gallery(data,selected,typing);a.check(v);++pages;
+            };
+            for(int n=0;n<data.pages();++n){
+                render(data.slot(0)->id,true);data.turn(1);
+            }
+            data.search(game==league?L"kaisa":L"kayo");render(0,true);
+            data.search(L"missing portrait");render(5,false);
+        }
+        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.2.0");s.check(sv);pages++;
         for(int i=0;i<4;i++){
-            Account a;a.id=i>1?1u:0u;a.tags.games=i;
+            Account a;a.id=i>1?1u:0u;a.tags.games=i;a.iconId=(i%2)?28169796:65639;
             Audit b(width,View::formH(a.id));View bv(b,save,colorBase);bv.form(a,i==0,i==2,false,L"",tagField);
             b.check(bv);pages++;
         }

@@ -1,16 +1,29 @@
 # Relay for Windows
 
-[Download Relay 1.1.0 for Windows x64](https://github.com/huassaf/Relay/raw/refs/heads/main/downloads/Relay-Windows-x64.zip) · [Quick start](Start-Here.txt) · [Recovery](#recovery) · [Updates](#updates)
+[Download Relay 1.2.0 for Windows x64](https://github.com/huassaf/Relay/raw/refs/heads/main/downloads/Relay-Windows-x64.zip) · [Quick start](Start-Here.txt) · [Recovery](#recovery) · [Updates](#updates)
 
-Relay keeps separate local Riot Client profiles for one Windows user. Give each a nickname, region label, landscape icon and optional game and custom tags. Pick a profile in the main window or the tray. If Riot or a supported game is running, Relay waits for you to exit it before switching and reopening just the Riot Client. It never force-closes a game.
+Relay keeps separate local Riot Client profiles for one Windows user. Give each a nickname, region label, account icon and optional game and custom tags. Pick a profile in the main window or the tray. If Riot or a supported game is running, Relay waits for you to exit it before switching and reopening just the Riot Client. It never force-closes a game.
 
-<img src="docs/Accounts.png" alt="The account list with a selected NA profile and a 2FA alert on an EUNE profile" width="408"> <img src="docs/Tray.png" alt="Quick switch tray menu" width="219">
+<img src="docs/Accounts.png" alt="The account list with a selected NA profile and a 2FA alert on an EU profile" width="408"> <img src="docs/Tray.png" alt="Quick switch tray menu" width="219">
 
 These screens use sample names. They were rendered by the app's drawing code under Windows emulation. Fonts can differ on Windows.
 
-## New in 1.1.0
+## New in 1.2.0
 
-Already using Relay? Choose **Settings → Check for updates**. Your existing accounts start with no tags. You can add labels without closing Riot or signing in again.
+Choose **Settings → Check for updates** to upgrade. Your saved accounts, original icons and tags carry over. Game tags now include the League or VALORANT logo in the account list, tray, editor and filter menu.
+
+### Choose an account icon
+
+1. Open **… → Choose icon** on an existing account or choose **Add account → Choose icon**.
+2. Pick **League champions** (173 portraits) or **VALORANT agents** (30 portraits). Start typing a name. Try `kaisa`, `dr mundo` or `kayo`. Each tab keeps its own search and page until you leave the picker. Searches ignore capitalization, spacing and punctuation, with names starting with your query shown first.
+3. Click a portrait or press **Enter** in the search field to choose the first result on the displayed page. The six landscape icons remain available under **Originals**. Use **Ctrl+F** to focus search, the wheel or **Page Up/Down** to browse, and **Esc** to go back without making a selection.
+4. Review the icon next to **Account icon** and choose **Save**. Choosing an icon leaves game tags alone. Relay still launches only the Riot Client.
+
+<img src="docs/Champions.png" alt="Champion icons matching ka" width="408"> <img src="docs/Agents.png" alt="The VALORANT tab with Jett selected" width="408">
+
+Search is local. The app embeds all portraits and game logos in the executable and caches up to 28 decoded images in memory. There is no artwork download, background sync or disk cache. New portraits can ship with app updates.
+
+### Game and custom tags
 
 1. Choose **…** on an account, or use **Add account** for a new one.
 2. Under **Games**, choose **League of Legends**, **VALORANT**, both or neither. The labels help organize your list. Switching still opens only the Riot Client.
@@ -21,7 +34,7 @@ Already using Relay? Choose **Settings → Check for updates**. Your existing ac
 
 The tray abbreviates game names to **LoL** and **VAL**. A count like **+3** means more tags are saved. Open the editor to see them all. Tags stay in the local Relay catalog. They do not rename a Riot account or change its files.
 
-**Compatibility.** Relay reads older catalogs directly. Once you save tags, use 1.1.0 or later. Older builds cannot open a tagged catalog. Clearing all tags, including any on archived profiles, returns this version to the original file format.
+**Compatibility.** Relay reads existing 1.0.x and 1.1.0 catalogs. Saving a champion or agent icon requires Relay 1.2.0 or later to reopen the catalog. To use 1.1.0 again, switch all portraits back to Originals first, including any on archived accounts. Restore those accounts from Settings to edit them. For 1.0.x, also clear every game and custom tag.
 
 ## First run
 
@@ -41,10 +54,10 @@ Run this from the extracted folder in PowerShell.
 Get-FileHash .\Relay.exe -Algorithm SHA256
 ```
 
-Expected SHA-256 for the distributed 1.1.0 executable
+Expected SHA-256 for the distributed 1.2.0 executable
 
 ```text
-9af9ccd372d5cb655803b937cee862907dd8155a788e9f456231e2d56d66a935
+ca409e8dfb8af884ba286231436099294d54beaf69d4c11ad820f5b591cdce4b
 ```
 
 ## Switching and appearance
@@ -112,7 +125,18 @@ The release is a native C++17 Win32 application using Windows system libraries. 
 - From a POSIX shell with Zig, run `./build.sh` to cross-compile. Set `ZIG` to a full executable path if needed. Run `./test.sh` with a C++17 compiler for the portable engine and layout tests.
 - To rebuild the download from the already signed package, use Python 3 with `cryptography` and run `python portable.py --distribution build/dist`. This verifies the signature and guide hash, then exports the repository download and the versioned ZIP. No private key is needed for this step.
 
-For 1.1.0 the portable tests covered 10,000 simulated switches, 1,000 exchanges in actual temporary directories, interrupted operations, invalid catalogs, 2,709 layout cases and 3,000 accent combinations. The migration tests read 50-profile catalogs generated by 1.0.1, including an interrupted switch. Separate 32-bit Windows test builds under emulation exercised the tag editor, filtered account lookup, tray list, signature checks against the x64 package with both versions of the verifier, tampered downloads and an update from a 1.0.1 test build. A live Riot sign-in, the private browser download flow, native Windows x64 execution and resource measurements still need confirmation on a Windows PC.
+The 1.2.0 tests covered all 203 portrait names and IDs, 10,000 simulated switches, 1,000 exchanges in real temporary directories, interrupted operations, invalid catalogs, 2,760 layouts and 3,000 accent combinations. The migration checks read 50-profile catalogs from 1.0.1, including an interrupted switch. Separate 32-bit Windows builds under emulation exercised both search tabs, portrait loading, game marks, editing, filters, the tray and an upgrade with sample accounts from a 1.1.0 test build. Both the 1.1.0 and 1.2.0 verifiers accepted the signed x64 package and rejected altered copies. Live Riot sign-in, the private browser download flow, native Windows x64 execution and resource measurements still need confirmation on a Windows PC.
+
+### Artwork
+
+Portraits and game marks belong to Riot Games. Champion art comes from [Data Dragon](https://developer.riotgames.com/docs/lol#data-dragon) 16.24.1. Agent portraits come from [Valorant-API](https://valorant-api.com/). The two logo shapes come from [Simple Icons](https://simpleicons.org/) v14. Relay is a personal fan project.
+
+The normal build uses the checked-in `artwork.bin` and `artwork.h`. To refresh the bundled set, install Node.js with `sharp` in a separate build environment. Prepare a directory with the following files and run `node pack_icons.cjs DIRECTORY`.
+
+- Save [the English champion list](https://ddragon.leagueoflegends.com/cdn/16.24.1/data/en_US/champion.json) as `lol.json`. Put the matching Data Dragon `img/champion` files under `lol/`, retaining each `image.full` filename.
+- Save [playable agents](https://valorant-api.com/v1/agents?isPlayableCharacter=true) as `valorant.json`. Save each `displayIcon` as `val/{uuid}.png`.
+- Save the Simple Icons v14 SVGs for [League](https://cdn.jsdelivr.net/npm/simple-icons@v14/icons/leagueoflegends.svg) and [VALORANT](https://cdn.jsdelivr.net/npm/simple-icons@v14/icons/valorant.svg) as `lolLogo.svg` and `valLogo.svg`.
+- Preserve all existing portrait IDs, even if a roster changes. Compare the generated entries to the previous version and run the tests before signing. IDs use the numeric champion key or an agent UUID prefix, independent of the list order.
 
 ## Maintaining the private update channel
 

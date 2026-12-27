@@ -7,6 +7,7 @@ constexpr int width=510,trayW=274,visibleRows=5;
 struct P{float x,y;};
 using Path=std::initializer_list<P>;
 struct Canvas{
+    virtual bool image(const Art&,int,int,int){return false;}
     virtual void box(float,float,float,float,float,C,C=none)=0;
     virtual void clip(float,float,float,float,float)=0;
     virtual void unclip()=0;
@@ -30,7 +31,8 @@ enum Action{
     save,archive,browse,cancelWait,showArchive,shield,field,openGlyph,
     runCheck,detectToggle,markMfa,clearMark,customColor,selfTest,updateNow,updateFile,
     tagField,filterTags,
-    themeBase=30,swatchBase=35,colorBase=50,regionBase=75,gameBase=82,pickBase=100,editBase=200
+    themeBase=30,swatchBase=35,colorBase=50,regionBase=75,gameBase=82,chooseIcon=84,championTab,agentTab,searchField,clearSearch,
+    pickBase=100,editBase=200,tileBase=300
 };
 struct View{
     Canvas& g;int hover=0,focus=0;
@@ -46,7 +48,22 @@ struct View{
         g.path({p(0,10.5),p(5,4),p(16,4),p(16,0),p(24,7.3),p(16,14.4),p(16,10.5)},mint);
         g.path({p(24,13.5),p(19,20),p(8,20),p(8,24),p(0,16.7),p(8,9.6),p(8,13.5)},mix(mint,bg,17));
     }
+    void gameLogo(Id game,int x,int y,int size){
+        int index=(hi==0xf5f7fa?0:2)+(game==valorant?1:0);
+        if(!g.image(artwork::marks[index],x,y,size))
+            g.label(x,y+size/2,size,game==league?L"L":L"V",size-2,true,gameInk(game),true);
+    }
     void art(int n,int x,int y,int d){
+        if(n>=6){
+            auto entry=portrait(unsigned(n));
+            if(entry){
+                g.clip(x,y,d,d,11*d/52.f);
+                bool shown=g.image(*entry,x,y,d);
+                g.unclip();
+                if(shown)return;
+            }
+            n=0;
+        }
         struct Palette{C top,sky,sun,distant,mid,front;};
         static const Palette themes[]={
             {0x164965,0x70f3cf,0xf5ffe3,0x378e96,0x155268,0x0a2c44},
@@ -147,11 +164,13 @@ struct View{
             int room=end-x-reserve;
             if(room<38&&!game)return false;
             int measured=g.textWidth(name,size,true);
-            int w=std::min(room,std::min(compact?112:153,measured+12));
+            int mark=game?(compact?12:14):0,indent=mark?mark+4:0;
+            int w=std::min(room,std::min(compact?112:153,measured+12+indent));
             if(w<24)return false;
             C ink=game?gameInk(game):hi;
             g.box(x,cy-height/2,w,height,6,game?mix(bg,ink,14):neutral);
-            g.label(x+2,cy,w-4,fitTag(name,w-8,size,measured),size,true,ink,true);
+            if(mark)gameLogo(game,x+5,cy-mark/2,mark);
+            g.label(x+2+indent,cy,w-4-indent,fitTag(name,w-8-indent,size,measured),size,true,ink,true);
             x+=w+gap;--left;return true;
         };
         if(tags.games&league)badge(compact?L"LoL":L"League",league);
@@ -171,7 +190,8 @@ struct View{
             bool active=!filter.empty(),over=hit(filterTags,196,80,143,36);
             C ink=active?mint:hi;
             g.box(196,80,143,36,8,active?selected:(over?neutralHot:neutral),active?mint:border);
-            g.path({{210,93},{222,93},{217,99},{217,103},{215,105},{215,99},{210,93}},ink,1.5f);
+            if(Id game=gameBit(filter))gameLogo(game,208,90,16);
+            else g.path({{210,93},{222,93},{217,99},{217,103},{215,105},{215,99},{210,93}},ink,1.5f);
             W caption=active?(filter==gameNames[0]?L"League":filter):L"Filter tags";
             g.label(228,98,87,fitTag(caption,85,13,g.textWidth(caption,13,true)),13,true,ink,true);
             g.path({{318,96},{322,100},{326,96}},ink,1.5f);
@@ -285,17 +305,18 @@ struct View{
             g.box(x,y+160,227,36,8,on?mix(bg,ink,over?19:12):(over?hot:panel),on?ink:border);
             g.box(x+13,y+170,16,16,4,on?ink:none,on?none:sub);
             if(on)icon(save,x+21,y+178,inkOn(ink));
-            g.label(x+36,y+178,181,gameNames[i],14,true,on?ink:hi,true);
+            gameLogo(bit,x+(i?59:40),y+169,18);
+            g.label(x+(i?82:62),y+178,i?137:161,gameNames[i],14,true,on?ink:hi,false);
         }
         g.label(24,y+218,118,L"Custom tags",14,true,hi);
         g.label(142,y+218,344,L"Separate with commas   ·   Up to 8",13,false,sub);
         g.box(24,inputTop(editing,true),462,38,8,panel,fieldFocus==tagField?mint:border);
-        g.label(24,y+305,88,L"Icon",14,true,hi);
-        for(int i=0;i<6;i++){
-            int x=110+i*64;bool over=hit(colorBase+i,x-4,y+278,54,54,13);
-            if(over||int(a.landscape)==i)g.box(x-4,y+278,54,54,13,bg,int(a.landscape)==i?mint:sub);
-            art(i,x,y+282,46);
-        }
+        bool overIcon=hit(chooseIcon,24,y+278,462,54);
+        art(a.iconId,24,y+282,46);
+        g.label(84,y+294,220,L"Account icon",13,false,sub);
+        g.label(84,y+315,235,iconTitle(a.iconId),15,true,hi);
+        g.box(336,y+286,150,38,8,overIcon?neutralHot:neutral,border);
+        g.label(336,y+305,150,L"Choose icon",14,true,hi,true);
         rule(y+342);
         if(editing){
             g.label(24,y+364,440,L"Sign-in & verification",15,true,hi);
@@ -311,8 +332,56 @@ struct View{
             btn(save,308,y+360,178,36,first?L"Save & open Riot":L"Add & open Riot",true);
         }
     }
+    static constexpr int galleryHeight=652,queryX=119,queryY=179,queryW=320;
+    void gallery(const Gallery& data,Id chosen,bool typing){
+        title(L"Choose icon");
+        bool champions=data.game==league;
+        int count=int(data.results.size());
+        W summary=std::to_wstring(count)+(champions?(count==1?L" champion":L" champions"):(count==1?L" agent":L" agents"));
+        g.label(336,95,150,summary,14,false,sub,true);
+        for(int i=0;i<2;i++){
+            int x=24+235*i;Id group=i+1;
+            bool on=data.game==group,over=hit(championTab+i,x,121,227,38,8);
+            g.box(x,121,227,38,8,on?selected:(over?hot:panel),on?mint:border);
+            gameLogo(group,x+19,131,18);
+            g.label(x+40,140,178,i?L"VALORANT agents":L"League champions",14,true,on?hi:sub,true);
+        }
+        g.box(24,170,462,38,8,panel,typing?mint:border);
+        g.disk(43,187,6.5f,sub);g.disk(43,187,4.7f,panel);
+        g.path({{47,191},{52,196}},sub,1.9f);
+        g.label(56,189,55,L"Search",13,false,sub);
+        g.box(109,180,1,18,0,border);
+        hit(searchField,25,171,419,36,8);
+        if(!data.current().query.empty())tool(clearSearch,464,189,closeApp);
+        if(!count){
+            g.label(24,343,462,champions?L"No matching champions":L"No matching agents",19,true,hi,true);
+            g.label(24,373,462,L"Try a shorter name or clear the search.",14,false,sub,true);
+        }
+        for(int i=0;i<Gallery::pageSize;i++){
+            auto* result=data.slot(i);if(!result)break;
+            int x=24+118*(i%4),y=219+82*(i/4);
+            bool over=hit(tileBase+i,x,y,108,78,9),on=chosen==result->id;
+            g.box(x,y,108,78,9,on?selected:(over?hot:panel),on?mint:(over?sub:edge));
+            art(result->id,x+28,y+4,52);
+            W name=result->name;int size=g.textWidth(name,12,true)>104?11:12;
+            g.label(x+1,y+66,106,fitTag(name,104,size,g.textWidth(name,size,true)),size,true,on?mint:hi,true);
+            if(on){g.disk(x+93,y+14,9,accent);icon(save,x+93,y+14,deep);}
+        }
+        if(data.pages()>1){
+            tool(prev,187,566);tool(next,323,566);
+            g.label(205,566,100,std::to_wstring(data.page()+1)+L" / "+std::to_wstring(data.pages()),14,true,hi,true);
+        }else if(count)g.label(24,566,462,L"Pick a portrait or press Enter in search.",13,false,sub,true);
+        rule(591);
+        g.label(24,620,96,L"Originals",14,true,sub);
+        for(int i=0;i<6;i++){
+            int x=129+i*61;
+            bool over=hit(colorBase+i,x-4,598,44,44,10),active=Id(i)==chosen;
+            if(over||active)g.box(x-4,598,44,44,10,bg,active?mint:sub);
+            art(i,x,602,36);
+        }
+    }
     void waiting(const Account& dest){
-        heading(false);art(dest.landscape,229,86,52);
+        heading(false);art(dest.iconId,229,86,52);
         g.label(24,170,462,L"Waiting for Riot to exit",23,true,hi,true);
         g.label(24,204,462,dest.name+L"   /   "+regions[dest.region],16,true,mint,true);
         g.label(24,249,462,L"Finish your game. Right-click Riot’s tray icon and",14,false,sub,true);

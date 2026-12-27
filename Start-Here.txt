@@ -1,4 +1,4 @@
-RELAY 1.1.0   |   Windows 10/11 x64
+RELAY 1.2.0   |   Windows 10/11 x64
 
 GET STARTED
 1. Extract the ZIP to a folder you can write to, such as Documents\Relay.
@@ -22,6 +22,17 @@ GET STARTED
    account inside Riot with Stay signed in selected. Check the Riot ID.
    Test a round trip between both accounts before starting a game.
 
+ACCOUNT ICONS
+- Open the three dots on an account and select Choose icon. New accounts
+  have this option too. Choose League champions or VALORANT agents.
+- Start typing a name. Try kaisa or kayo. Each tab keeps its own search
+  until you leave the picker. Use the mouse wheel or Page Up/Down to browse.
+- Click a portrait or press Enter in search to pick the first visible match.
+  Save the account. To keep a landscape, choose one under Originals.
+- The 173 champions and 30 agents are included. Searching works offline
+  and never changes your game tags. Portraits require Relay 1.2.0 or later
+  to reopen the account list, including portraits on archived accounts.
+
 GAMES AND CUSTOM TAGS
 - Open the three dots on an account or choose Add account. Select League
   of Legends, VALORANT, both or neither. Relay still opens only Riot Client.
@@ -29,8 +40,8 @@ GAMES AND CUSTOM TAGS
   Choose Save. To remove a tag, delete it and save again.
 - Filter tags narrows the main list. Choose All accounts to reset it.
   The tray shows all unarchived accounts. +3 means three more tags.
-- Existing profiles start untagged. After saving tags, use Relay 1.1.0
-  or later because older builds cannot read the new account list.
+- Existing tags carry over. Game logos appear next to their labels.
+  Accounts with tags and only original icons require Relay 1.1.0 or later.
 
 EVERYDAY USE
 - Choose Switch or click the Relay tray icon and pick an account.
@@ -61,8 +72,8 @@ and the RelaySwitcher folder in Local AppData. They may contain remembered
 sign-ins and should stay private. Never upload either folder for support.
 See the recovery guide at https://github.com/huassaf/Relay#recovery
 
-SHA-256 for the original Relay.exe version 1.1.0
-9af9ccd372d5cb655803b937cee862907dd8155a788e9f456231e2d56d66a935
+SHA-256 for the original Relay.exe version 1.2.0
+ca409e8dfb8af884ba286231436099294d54beaf69d4c11ad820f5b591cdce4b
 To compare in PowerShell from the extracted folder, run
 Get-FileHash .\Relay.exe -Algorithm SHA256
 
