@@ -1,0 +1,9 @@
+/build/
+*.pdb
+*.obj
+*.res
+*.pem
+*.key
+*.pfx
+*.rly
+*.exe
