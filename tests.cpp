@@ -1,0 +1,206 @@
+#include <cassert>
+#include <map>
+#include <iostream>
+#include <random>
+#include <string>
+#include <filesystem>
+#include <fstream>
+#include "profiles.h"
+using namespace relay;
+namespace fs=std::filesystem;
+struct Mem:Store {
+    std::map<Id,Key> disk;
+    Catalog saved;
+    int commits=0,moves=0,guardCalls=0;
+    int failCommit=0,failMove=0,busyAt=0;
+    bool failAll=false,open=false,failCreate=false,badInspect=false;
+    uint64_t sequence=10;
+    Info inspect(Id i)override{
+        if(badInspect)return {Kind::unsafe,{}};
+        if(!disk.count(i))return {};
+        return {Kind::directory,disk.at(i)};
+    }
+    Result quiet() override{
+        if(++guardCalls==busyAt)open=true;
+        return open?Result::busy:Result::ok;
+    }
+    bool create(Id n)override{
+        if(failCreate||disk.count(n))return false;
+        disk[n]=Key{17,++sequence};return true;
+    }
+    bool move(Id a,Id b,Key key)override{
+        assert(!open);
+        if(++moves==failMove||failAll)return false;
+        if(disk.count(b)||!disk.count(a)||!(disk[a]==key))return false;
+        disk[b]=disk[a];disk.erase(a);return true;
+    }
+    bool commit(const Catalog& c)override{
+        if(++commits==failCommit)return false;
+        Bytes b=encode(c);assert(decode(b,saved));assert(encode(saved)==b);
+        return true;
+    }
+};
+Account acc(W label){Account a;a.name=std::move(label);return a;}
+void defaults(Engine& e){
+    Id n;
+    assert(e.addAccount(acc(L"Main"),n)==Result::ok&&n==1);
+    assert(e.addAccount(acc(L"West"),n)==Result::ok&&n==2);
+}
+void verify(Engine& e){
+    assert(valid(e.c)&&!e.c.pending);
+    for(auto& a:e.c.items)assert(e.healthy(a.id));
+}
+void basic(){
+    Mem st;Engine en(st);defaults(en);verify(en);
+    assert(en.select(0)==Result::invalid);
+    assert(en.select(1)==Result::ok&&st.moves==0);
+    auto first=st.disk[0];assert(en.select(2)==Result::ok);verify(en);
+    assert(st.disk[1]==first);assert(en.select(1)==Result::ok);verify(en);
+    assert(st.disk[0]==first);
+    Id n;
+    for(auto label:{L"",L" Main",L"mAiN",L"West",L"\n",L"wrong\t",L"\u202ebad"})
+        assert(en.addAccount(acc(label),n)==Result::invalid);
+    assert(en.addAccount(acc(W(31,L'a')),n)==Result::invalid);
+    assert(en.addAccount(acc(L"../custom \\ label"),n)==Result::ok&&n==3);
+    auto a=en.c;a.find(3)->hidden=true;assert(en.write(a)==Result::ok);
+    assert(en.select(3)==Result::invalid);a.find(1)->hidden=true;assert(!valid(a));
+    a=en.c;a.pending=3;assert(!valid(a));
+    a=en.c;a.items[0].key=a.items[1].key;assert(!valid(a));
+    a=en.c;a.items[0].id=3;assert(!valid(a));
+    a=en.c;a.theme=3;assert(!valid(a));
+    st.open=true;auto before=st.disk;assert(en.select(2)==Result::busy);
+    assert(en.addAccount(acc(L"new"),n)==Result::busy);assert(st.disk==before);
+    st.open=false;st.failCreate=true;assert(en.addAccount(acc(L"New"),n)==Result::blocked);
+    st.failCreate=false;st.badInspect=true;assert(en.select(2)==Result::wrongFolder);
+    st.badInspect=false;st.disk[1]={7,222};assert(en.select(2)==Result::wrongFolder);
+    st.disk.erase(1);st.disk[2]={9,27};assert(en.select(2)==Result::wrongFolder);
+    st.disk.erase(2);assert(en.select(2)==Result::wrongFolder);
+    assert(st.disk[0]==first);
+}
+void faults(){
+    for(int error=0;error<9;error++){
+        Mem st;Engine e(st);defaults(e);
+        if(error==0)st.failCommit=3;
+        if(error==1)st.failCommit=4;
+        if(error==2)st.failMove=1;
+        if(error==3)st.failMove=2;
+        if(error==4)st.busyAt=st.guardCalls+2;
+        if(error==5)st.busyAt=st.guardCalls+3;
+        if(error==6)st.failAll=true;
+        if(error==7){st.failMove=2;st.failCommit=4;}
+        if(error==8)st.busyAt=st.guardCalls+1;
+        assert(e.select(2)!=Result::ok);
+        assert(st.disk.size()==2);
+        st.failAll=st.open=false;st.busyAt=0;
+        Engine restarted(st);restarted.c=st.saved;
+        assert(restarted.recover()==Result::ok);verify(restarted);
+        assert(restarted.c.current==(error==1?2:1));assert(restarted.select(2)==Result::ok);
+        verify(restarted);
+    }
+    for(int step=0;step<=3;step++){
+        Mem st;Engine e(st);defaults(e);
+        auto journal=e.c;journal.pending=2;assert(e.write(journal)==Result::ok);
+        if(step>0)assert(st.move(0,1,e.c.get(1)->key));
+        if(step==2)assert(st.move(2,0,e.c.get(2)->key));
+        if(step==3)st.disk[0]={88,888};
+        Engine fresh(st);fresh.c=st.saved;
+        if(step==3){
+            auto intact=st.disk;
+            assert(fresh.recover()==Result::recovery&&intact==st.disk);continue;
+        }
+        if(step==1){
+            st.open=true;assert(fresh.recover()==Result::busy);st.open=false;
+            st.failAll=true;assert(fresh.recover()==Result::blocked);st.failAll=false;
+        }
+        assert(fresh.recover()==Result::ok&&fresh.c.current==(step==2?2:1));verify(fresh);
+        assert(fresh.recover()==Result::ok);
+    }
+}
+void fuzz(){
+    Mem st;Engine e(st);defaults(e);
+    for(int i=3;i<=int(limit);i++){
+        Id n;assert(e.addAccount(acc(L"Profile "+std::to_wstring(i)),n)==Result::ok);
+    }
+    Id n;assert(e.addAccount(acc(L"overflow"),n)==Result::invalid);
+    auto c=e.c;c.tray=false;c.detect=false;c.launcher=L"D:\\Games\\RiotClientServices.exe";
+    c.theme=2;c.accent=0xaacfbb;c.items[4].name=L"\u0645\u0631\u062d\u0628\u0627";
+    c.items[1].seen=Prompt::mfa;c.items[1].verified=1777123456;
+    Bytes b=encode(c);Catalog result;
+    assert(decode(b,result));assert(encode(result)==b);
+    auto orig=encode(result);
+    for(size_t i=0;i<b.size();++i){
+        auto bad=b;bad[i]^=0x10;assert(!decode(bad,result));
+        assert(!decode(Bytes(b.begin(),b.begin()+i),result));
+    }
+    assert(encode(result)==orig);
+    std::mt19937 rng(1507);
+    for(int i=0;i<4000;i++){
+        auto bytes=Bytes(rng()%500);for(auto& ch:bytes)ch=static_cast<unsigned char>(rng());
+        if(bytes.size()>40){std::copy_n(b.begin(),4,bytes.begin());auto sum=crc(bytes,bytes.size()-4);
+            for(int j=0;j<4;j++)bytes[bytes.size()-4+j]=(sum>>(j*8))&255;}
+        assert(!decode(bytes,result));
+    }
+    std::cout<<"Corrupted and truncated catalogs rejected at all "<<b.size()<<" byte positions.\n";
+}
+void health(){
+    auto p=acc(L"NA");
+    assert(notice(p,5000)==Notice::none);
+    p.verified=90000;
+    for(int d:{0,10,26})assert(notice(p,90000+86400*d)==Notice::none);
+    assert(notice(p,89999+86400*27)==Notice::none);
+    assert(notice(p,90000+86400*27)==Notice::soon);
+    assert(notice(p,90000+86400*30)==Notice::due);
+    assert(notice(p,6000)==Notice::none);
+    p.seen=Prompt::login;assert(notice(p,6000)==Notice::signIn);
+    p.seen=Prompt::mfa;assert(notice(p,6000)==Notice::verify);
+    assert(notice(p,6000,false)==Notice::invalid);
+    for(auto s:{L"RiotClientServices.exe",L"RiotClientUxRender.exe",L"LEAGUECLIENT.EXE",
+      L"VALORANT-Win64-Shipping.exe",L"League of Legends.exe",L"2XKO.exe"})assert(riotProcess(s));
+    for(auto s:{L"vgc.exe",L"vgtray.exe",L"Relay.exe",L"explorer.exe"})assert(!riotProcess(s));
+    WaitGate w;assert(w.consume(Result::ok));assert(!w.consume(Result::busy));
+    assert(!w.consume(Result::ok));assert(!w.consume(Result::busy));assert(!w.consume(Result::ok));
+    assert(w.consume(Result::ok));assert(!w.consume(Result::scanError));w.cancel();assert(!w.waiting);
+}
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+struct Temp:Mem {
+    fs::path base;
+    Temp(){char pattern[]="/tmp/relay-check-XXXXXX";auto p=mkdtemp(pattern);assert(p);base=p;}
+    ~Temp(){fs::remove_all(base);}
+    fs::path folder(Id n){return base/(n?std::to_string(n):"Riot Client");}
+    bool create(Id n)override{return fs::create_directory(folder(n));}
+    Info inspect(Id n)override{
+        struct stat st{};
+        if(lstat(folder(n).c_str(),&st)!=0)return {};
+        return {S_ISDIR(st.st_mode)?Kind::directory:Kind::unsafe,Key{Id(st.st_dev),st.st_ino}};
+    }
+    bool move(Id a,Id b,Key k)override{
+        if(!inspect(b).absent()||!inspect(a).is(k))return false;
+        std::error_code ec;fs::rename(folder(a),folder(b),ec);return !ec;
+    }
+};
+void realDirs(){
+    Temp t;Engine e(t);assert(t.create(0));
+    auto original=t.inspect(0);defaults(e);assert(e.c.get(1)->key==original.key);
+    for(Id i=1;i<=2;i++)std::ofstream(t.folder(i==1?0:2)/"sample.txt")<<i;
+    fs::create_symlink(t.folder(2),t.folder(1));assert(e.select(2)==Result::wrongFolder);
+    fs::remove(t.folder(1));
+    for(int i=0;i<1000;i++){
+        Id n=i%2?1:2;assert(e.select(n)==Result::ok);
+        Id check=0;std::ifstream(t.folder(0)/"sample.txt")>>check;assert(n==check);
+        verify(e);
+    }
+    std::cout<<"1,000 real temporary directory exchanges preserved identities and contents.\n";
+}
+#endif
+int main(){
+    basic();faults();health();fuzz();
+    Mem st;Engine en(st);defaults(en);
+    for(int i=0;i<10000;i++){assert(en.select(i%2?1:2)==Result::ok);verify(en);}
+    std::cout<<"10,000 simulated switches passed.\n";
+#ifndef _WIN32
+    realDirs();
+#endif
+    std::cout<<"Core tests passed.\n";
+}
