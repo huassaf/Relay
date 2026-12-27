@@ -1,0 +1,55 @@
+#include "design.h"
+#include <iostream>
+#include <cassert>
+#include <random>
+using namespace relay;
+struct Audit final:Canvas{
+    int clips=0,w=0,h=0;
+    Audit(int width,int height):w(width),h(height){}
+    void box(float x,float y,float a,float b,float,C,C)override{assert(x>=0&&y>=0&&a>0&&b>0&&x+a<=w&&y+b<=h);}
+    void clip(float,float,float,float,float)override{assert(clips==0);++clips;}
+    void unclip()override{assert(clips==1);--clips;}
+    void grad(float,float,float,float,C,C)override{assert(clips);}
+    void disk(float,float,float r,C)override{assert(r>0);}
+    void path(Path pts,C,float)override{assert(pts.size()<=32);}
+    void label(int x,int y,int len,const W&,int size,bool,C,bool)override{
+        assert(x>=0&&x+len<=w&&y-size>=0&&y+size<=h);
+    }
+    void check(const View& v){
+        assert(!clips&&!v.hits.empty());
+        for(auto a:v.hits){
+            assert(a.x>=0&&a.y>=0&&a.x+a.w<=w&&a.y+a.h<=h);
+            int used=0;for(auto b:v.hits)if(b.has(a.x+a.w/2,a.y+a.h/2))++used;
+            assert(used==1);
+        }
+    }
+};
+int main(){
+    std::mt19937 rng(123);int pages=0;
+    for(unsigned mode=0;mode<3;mode++){
+        for(int i=0;i<1000;i++){
+            setTheme(mode,rng()&0xffffff);
+            assert(ratio(deep,accent)>=4.5&&ratio(deep,accentOver)>=4.5);
+            assert(ratio(mint,accentBtnHot)>=4.5&&ratio(mint,selected)>=4.5&&ratio(mint,panel)>=4.5);
+            assert(ratio(hi,panel)>=4.5&&ratio(sub,panel)>=4.5&&ratio(warning,selected)>=4.5);
+        }
+        std::vector<Row> rows;
+        for(int i=1;i<=int(limit);i++){
+            rows.push_back({L"Profile",L"EUNE",i%6,i==1,i%3==2?L"2FA may be due":L""});
+            for(int off=0;off<i;off+=visibleRows){
+                Audit m(width,View::homeH(i));View mv(m,add,pickBase+off);mv.home(rows,off,true);m.check(mv);
+                Audit f(trayW,View::popupH(i));View fv(f,pickBase+off,quit);fv.popup(rows,off);f.check(fv);
+                Audit a(width,546);View av(a,back,editBase+off);av.archived(rows,off);a.check(av);
+                pages+=3;
+            }
+        }
+        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.0.0");s.check(sv);pages++;
+        for(int i=0;i<4;i++){
+            Account a;a.id=i>1?1u:0u;
+            Audit b(width,View::formH(a.id));View bv(b,save,colorBase);bv.form(a,i==0,i==2,false,L"",true);
+            b.check(bv);pages++;
+        }
+        Audit u(width,399);View uv(u);uv.waiting(Account{});u.check(uv);pages++;
+    }
+    std::cout<<pages<<" page layouts and 3,000 custom color combinations passed.\n";
+}
