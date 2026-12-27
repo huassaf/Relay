@@ -37,17 +37,26 @@ int main(){
         std::vector<Row> rows;
         for(int i=1;i<=int(limit);i++){
             rows.push_back({L"Profile",L"EUNE",i%6,i==1,i%3==2?L"2FA may be due":L""});
+            if(i%4)rows.back().tags=Tags{Id(i%4),{L"Main",L"Ranked",L"Names too long for one row",L"Next",L"Overflow"}};
             for(int off=0;off<i;off+=visibleRows){
                 Audit m(width,View::homeH(i));View mv(m,add,pickBase+off);mv.home(rows,off,true);m.check(mv);
-                Audit f(trayW,View::popupH(i));View fv(f,pickBase+off,quit);fv.popup(rows,off);f.check(fv);
+                Audit f(trayW,View::popupH(rows));View fv(f,pickBase+off,quit);fv.popup(rows,off);f.check(fv);
                 Audit a(width,546);View av(a,back,editBase+off);av.archived(rows,off);a.check(av);
                 pages+=3;
             }
         }
-        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.0.0");s.check(sv);pages++;
+        for(Id mask=0;mask<=allGames;++mask)for(Id n=0;n<=maxTags;++n){
+            Row row{L"Name",L"Other",3,true,L"2FA may be due",{mask,{}}};
+            for(Id j=0;j<n;++j)row.tags.custom.push_back(W(j%2?maxTagChars:1,L'W'));
+            std::vector<Row> cases(5,row);
+            Audit m(width,View::homeH(5));View mv(m);mv.home(cases,0,false,L"Ranked");m.check(mv);
+            Audit f(trayW,View::popupH(cases));View fv(f);fv.popup(cases,0);f.check(fv);
+            pages+=2;
+        }
+        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.1.0");s.check(sv);pages++;
         for(int i=0;i<4;i++){
-            Account a;a.id=i>1?1u:0u;
-            Audit b(width,View::formH(a.id));View bv(b,save,colorBase);bv.form(a,i==0,i==2,false,L"",true);
+            Account a;a.id=i>1?1u:0u;a.tags.games=i;
+            Audit b(width,View::formH(a.id));View bv(b,save,colorBase);bv.form(a,i==0,i==2,false,L"",tagField);
             b.check(bv);pages++;
         }
         Audit u(width,399);View uv(u);uv.waiting(Account{});u.check(uv);pages++;

@@ -11,6 +11,19 @@ using Bytes=std::vector<unsigned char>;
 using Id=uint32_t;
 using Time=uint64_t; // seconds since 1970, UTC
 constexpr Id live=0, limit=50;
+constexpr Id league=1,valorant=2,allGames=league|valorant;
+constexpr Id maxTags=8,maxTagChars=24,maxCatalogBytes=32768;
+inline constexpr const wchar_t* gameNames[]={L"League of Legends",L"VALORANT"};
+struct Tags{
+    Id games=0;
+    std::vector<W> custom;
+    bool any()const{return games||!custom.empty();}
+    W joined()const{
+        W out;
+        for(const auto& t:custom){if(!out.empty())out+=L", ";out+=t;}
+        return out;
+    }
+};
 constexpr unsigned defaultAccent=0x71ebc2;
 constexpr const wchar_t* regions[]={L"NA",L"EUW",L"EUNE",L"EU",L"Other"};
 enum class Prompt : Id { unknown, login, mfa };
@@ -27,6 +40,7 @@ struct Account {
     bool hidden=false;
     Prompt seen=Prompt::unknown;
     Time verified=0;
+    Tags tags{};
 };
 struct Catalog {
     Id current=0, pending=0;
@@ -69,6 +83,53 @@ inline bool sameName(const W& a,const W& b){
     return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),
        [](wchar_t x,wchar_t y){return towlower(x)==towlower(y);});
 }
+inline Id gameBit(const W& text){
+    for(int i=0;i<2;i++)if(sameName(text,gameNames[i]))return 1u<<i;
+    return 0;
+}
+inline bool containsTag(const std::vector<W>& values,const W& tag){
+    return std::any_of(values.begin(),values.end(),[&](const W& x){return sameName(x,tag);});
+}
+inline bool matchesTag(const Tags& tags,const W& filter){
+    if(filter.empty())return true;
+    Id bit=gameBit(filter);
+    return bit?(tags.games&bit)!=0:containsTag(tags.custom,filter);
+}
+inline bool goodTag(const W& t){
+    return t.size()<=maxTagChars&&goodName(t)&&t.find(L',')==W::npos&&!gameBit(t);
+}
+inline bool validTags(const Tags& tags){
+    if((tags.games&~allGames)||tags.custom.size()>maxTags)return false;
+    for(size_t i=0;i<tags.custom.size();++i){
+        if(!goodTag(tags.custom[i]))return false;
+        for(size_t n=0;n<i;++n)if(sameName(tags.custom[n],tags.custom[i]))return false;
+    }
+    return true;
+}
+enum class TagError {none,tooLong,tooMany,invalid};
+// Build a candidate first so a validation error cannot lose an existing tag.
+inline TagError parseTags(const W& raw,Id games,Tags& out){
+    if(games&~allGames)return TagError::invalid;
+    Tags parsed;parsed.games=games;
+    size_t start=0;
+    for(;;){
+        size_t end=raw.find(L',',start);
+        W t=trim(raw.substr(start,end-start));
+        if(!t.empty()){
+            if(Id bit=gameBit(t))parsed.games|=bit;
+            else if(!containsTag(parsed.custom,t)){
+                if(t.size()>maxTagChars)return TagError::tooLong;
+                if(!goodTag(t))return TagError::invalid;
+                if(parsed.custom.size()==maxTags)return TagError::tooMany;
+                parsed.custom.push_back(std::move(t));
+            }
+        }
+        if(end==W::npos)break;
+        start=end+1;
+    }
+    out=std::move(parsed);
+    return TagError::none;
+}
 inline bool unique(const Catalog& c,const W& n,Id except=0){
     for(auto& p:c.items)if(p.id!=except&&sameName(p.name,n))return false;
     return true;
@@ -82,7 +143,7 @@ inline bool valid(const Catalog& c){
     if(c.pending&&(!c.get(c.pending)||c.get(c.pending)->hidden||c.pending==c.current))return false;
     for(auto& a:c.items){
         if(!a.id||a.id>999999||!a.key.file||!goodName(a.name)||a.region>=5||a.landscape>=6
-          ||Id(a.seen)>2||a.verified>32503680000ULL)return false;
+          ||Id(a.seen)>2||a.verified>32503680000ULL||!validTags(a.tags))return false;
         for(auto& b:c.items)if(&a!=&b && (a.id==b.id||a.key==b.key||sameName(a.name,b.name)))return false;
     }
     return true;
@@ -96,20 +157,27 @@ inline Id crc(const Bytes& b,size_t n){
     }
     return ~c;
 }
+constexpr Id originalCatalog=0x31594c52,taggedCatalog=0x32594c52;
 inline Bytes encode(const Catalog& c){
     Bytes b;
     auto put=[&](uint64_t x,int n=4){for(int i=0;i<n;++i)b.push_back((x>>(8*i))&255);};
     auto str=[&](const W& x){put(x.size());for(wchar_t ch:x)put(ch,2);};
-    put(0x31594c52);put(c.current);put(c.pending);put(c.theme);put(c.accent);
+    // Preserve 1.0.x byte-for-byte until an account has a tag.
+    bool tagged=std::any_of(c.items.begin(),c.items.end(),[](const Account& a){return a.tags.any();});
+    put(tagged?taggedCatalog:originalCatalog);put(c.current);put(c.pending);put(c.theme);put(c.accent);
     put(c.tray);put(c.detect);str(c.launcher);put(c.items.size());
     for(auto& a:c.items){
         put(a.id);put(a.key.volume);put(a.key.file,8);str(a.name);
         put(a.region);put(a.landscape);put(a.hidden);put(Id(a.seen));put(a.verified,8);
+        if(tagged){
+            put(a.tags.games);put(a.tags.custom.size());
+            for(const auto& tag:a.tags.custom)str(tag);
+        }
     }
     put(crc(b,b.size()));return b;
 }
 inline bool decode(const Bytes& b,Catalog& out){
-    if(b.size()<40||b.size()>16384)return false;
+    if(b.size()<40||b.size()>maxCatalogBytes)return false;
     Catalog c; size_t pos=0;bool good=true;
     auto read=[&](int n=4)->uint64_t{
         if(pos+n>b.size()){good=false;return 0;}
@@ -121,7 +189,8 @@ inline bool decode(const Bytes& b,Catalog& out){
         for(size_t i=0;i<n;i++)s+=wchar_t(read(2));
         return s;
     };
-    if(read()!=0x31594c52)return false;
+    auto format=read();
+    if(format!=originalCatalog&&format!=taggedCatalog)return false;
     c.current=Id(read());c.pending=Id(read());c.theme=Id(read());c.accent=Id(read());
     c.tray=bit();c.detect=bit();c.launcher=str(1024);auto count=read();
     if(count>limit||!good)return false;
@@ -129,6 +198,11 @@ inline bool decode(const Bytes& b,Catalog& out){
         Account a; a.id=Id(read());a.key.volume=Id(read());a.key.file=read(8);
         a.name=str(30);a.region=Id(read());a.landscape=Id(read());a.hidden=bit();
         a.seen=Prompt(read());a.verified=read(8);
+        if(format==taggedCatalog){
+            a.tags.games=Id(read());auto size=read();
+            if(!good||size>maxTags)return false;
+            for(size_t j=0;j<size;++j)a.tags.custom.push_back(str(maxTagChars));
+        }
         c.items.push_back(a);
     }
     if(!good||pos+4!=b.size()||read()!=crc(b,b.size()-4)||!valid(c))return false;
@@ -206,7 +280,7 @@ struct Engine {
     Result addAccount(Account a,Id& added){
         added=0;
         if(c.pending)return Result::recovery;
-        if(c.items.size()>=limit||!goodName(a.name)||!unique(c,a.name)||a.region>=5||a.landscape>=6)
+        if(c.items.size()>=limit||!goodName(a.name)||!unique(c,a.name)||a.region>=5||a.landscape>=6||!validTags(a.tags))
             return Result::invalid;
         auto q=s.quiet();if(q!=Result::ok)return q;
         if(c.current&&!healthy(c.current))return Result::wrongFolder;

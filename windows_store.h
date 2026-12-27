@@ -119,7 +119,7 @@ struct WindowsStore:Store {
             out={};return true;
         }
         LARGE_INTEGER size{};
-        if(!fileExists(db)||!GetFileSizeEx(f.h,&size)||size.QuadPart<40||size.QuadPart>16384)return false;
+        if(!fileExists(db)||!GetFileSizeEx(f.h,&size)||size.QuadPart<40||size.QuadPart>maxCatalogBytes)return false;
         Bytes b(size.LowPart);DWORD used=0;
         return ReadFile(f.h,b.data(),size.LowPart,&used,nullptr)&&used==size.LowPart&&decode(b,out);
     }

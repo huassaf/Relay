@@ -48,6 +48,15 @@ struct WinCanvas final:Canvas {
     void disk(float x,float y,float r,C c)override{
         G::SolidBrush brush(rgb(c));g.FillEllipse(&brush,x-r,y-r,2*r,2*r);
     }
+    int textWidth(const W& text,int size,bool strong)override{
+        auto* fam=strong&&bold.IsAvailable()?&bold:&normal;
+        G::Font font(fam->IsAvailable()?fam:G::FontFamily::GenericSansSerif(),float(size),
+            strong&&!bold.IsAvailable()?G::FontStyleBold:G::FontStyleRegular,G::UnitPixel);
+        G::RectF bounds;
+        if(g.MeasureString(text.c_str(),int(text.size()),&font,G::PointF(0,0),&bounds)!=G::Ok)
+            return Canvas::textWidth(text,size,strong);
+        return int(std::ceil(bounds.Width));
+    }
     void label(int x,int cy,int w,const W& text,int size,bool strong,C color,bool center=false)override{
         auto* fam=strong&&bold.IsAvailable()?&bold:&normal;
         G::Font font(fam->IsAvailable()?fam:G::FontFamily::GenericSansSerif(),float(size),

@@ -50,7 +50,7 @@ struct App {
     Engine engine{disk};
     Catalog& c=engine.c;
     Surface main,fly;
-    HWND edit=nullptr;
+    HWND edit=nullptr,tagEdit=nullptr;
     HFONT editFont=nullptr;
     HBRUSH editBg=nullptr;
     HICON small=nullptr,large=nullptr;
@@ -59,10 +59,10 @@ struct App {
     bool trayAdded=false,performing=false,manual=false,scanning=false,ready=false,closing=false;
     Page page=Page::home;
     Account editing,request;
-    W automaticPath,detail;
+    W automaticPath,detail,filter;
     WaitGate gate;
-    std::vector<Row> rows,hiddenRows;
-    std::vector<Id> ids,hiddenIds;
+    std::vector<Row> rows,trayRows,hiddenRows;
+    std::vector<Id> ids,trayIds,hiddenIds;
     WPARAM generation=0;
     Id scannedId=0,justLaunched=0;
     int scansLeft=0,cleanupTries=0,incomplete=0;
@@ -85,6 +85,7 @@ struct App {
         for(HWND h:{main.h,fly.h})if(h)DwmSetWindowAttribute(h,20,&dark,sizeof dark);
         main.refresh();fly.refresh();
         if(edit)InvalidateRect(edit,nullptr,TRUE);
+        if(tagEdit)InvalidateRect(tagEdit,nullptr,TRUE);
     }
     int height()const{
         if(page==Page::waiting)return 399;
@@ -106,27 +107,63 @@ struct App {
         x=std::max<int>(r.left,std::min<int>(r.right-w,x));y=std::max<int>(r.top,std::min<int>(r.bottom-h,y));
         if(!IsIconic(main.h))SetWindowPos(main.h,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
         if(page==Page::form){
-            int top=editing.id?137:200;
             HFONT old=editFont;
             editFont=CreateFontW(-main.px(16),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-            SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(editFont),TRUE);
+            for(HWND input:{edit,tagEdit}){
+                SendMessageW(input,WM_SETFONT,reinterpret_cast<WPARAM>(editFont),TRUE);
+                int top=View::inputTop(editing.id!=0,input==tagEdit);
+                SetWindowPos(input,HWND_TOP,main.px(36),main.px(top+9),main.px(438),main.px(23),SWP_NOACTIVATE|SWP_SHOWWINDOW);
+            }
             if(old)DeleteObject(old);
-            SetWindowPos(edit,HWND_TOP,main.px(36),main.px(top+28),main.px(438),main.px(23),SWP_NOACTIVATE|SWP_SHOWWINDOW);
-        }else ShowWindow(edit,SW_HIDE);
+        }else for(HWND input:{edit,tagEdit})ShowWindow(input,SW_HIDE);
         main.refresh();
     }
     void collect(){
-        rows.clear();ids.clear();hiddenRows.clear();hiddenIds.clear();
+        rows.clear();ids.clear();trayRows.clear();trayIds.clear();hiddenRows.clear();hiddenIds.clear();
         for(auto& a:c.items){
             auto n=notice(a,now(),engine.healthy(a.id));
-            (a.hidden?hiddenRows:rows).push_back({a.name,regions[a.region],int(a.landscape),a.id==c.current,statusText(n)});
-            (a.hidden?hiddenIds:ids).push_back(a.id);
+            Row row{a.name,regions[a.region],int(a.landscape),a.id==c.current,statusText(n),a.tags};
+            if(a.hidden){hiddenRows.push_back(std::move(row));hiddenIds.push_back(a.id);continue;}
+            if(matchesTag(a.tags,filter)){rows.push_back(row);ids.push_back(a.id);}
+            trayRows.push_back(std::move(row));trayIds.push_back(a.id);
         }
+        if(rows.empty()&&!filter.empty()){filter.clear();rows=trayRows;ids=trayIds;}
         int count=page==Page::archived?int(hiddenRows.size()):int(rows.size());
         if(main.offset>=count)main.offset=0;
-        if(fly.offset>=int(rows.size()))fly.offset=0;
+        if(fly.offset>=int(trayRows.size()))fly.offset=0;
         main.refresh();fly.refresh();
+    }
+    void setFilter(W value){
+        filter=std::move(value);collect();home();
+    }
+    void chooseFilter(){
+        std::vector<W> options{L""};
+        for(auto name:gameNames){
+            if(std::any_of(trayRows.begin(),trayRows.end(),[&](const Row& r){return matchesTag(r.tags,name);}))
+                options.emplace_back(name);
+        }
+        size_t firstCustom=options.size();
+        for(const auto& r:trayRows)for(const auto& t:r.tags.custom)
+            if(!containsTag(options,t))options.push_back(t);
+        std::sort(options.begin()+firstCustom,options.end(),[](const W& a,const W& b){
+            return _wcsicmp(a.c_str(),b.c_str())<0;
+        });
+        HMENU menu=CreatePopupMenu();if(!menu)return;
+        for(size_t i=0;i<options.size();i++){
+            if(i==1||i==firstCustom)AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            W label;
+            if(!i)label=L"All accounts";
+            else{
+                if(i>=firstCustom)label=L"# ";
+                for(auto ch:options[i]){if(ch==L'&')label+=L'&';label+=ch;}
+            }
+            AppendMenuW(menu,MF_STRING|(sameName(filter,options[i])?MF_CHECKED:0),i+1,label.c_str());
+        }
+        POINT pt{main.px(196),main.px(120)};ClientToScreen(main.h,&pt);
+        UINT pick=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_LEFTALIGN,pt.x,pt.y,main.h,nullptr);
+        DestroyMenu(menu);
+        if(pick&&pick<=options.size())setFilter(options[pick-1]);
     }
     W describe(const Account& a){
         if(a.seen==Prompt::mfa)return L"Possible 2FA prompt. Check Riot, then mark verified.";
@@ -146,28 +183,32 @@ struct App {
             HGDIOBJ old=SelectObject(buffer,bitmap);
             {
                 WinCanvas canvas(buffer,s.scale);View v(canvas,s.hover,s.focus);
-                if(&s==&fly)v.popup(rows,s.offset);
+                if(&s==&fly)v.popup(trayRows,s.offset);
                 else if(page==Page::form){
                     auto a=c.get(editing.id);
                     v.form(editing,c.items.empty(),a&&a->id==c.current,scanning,
-                        detail.empty()&&a?describe(*a):detail,GetFocus()==edit);
+                        detail.empty()&&a?describe(*a):detail,GetFocus()==edit?field:GetFocus()==tagEdit?tagField:noAction);
                 }else if(page==Page::settings)v.settings(c,launcher(),int(hiddenRows.size()),download.active(),updates::version());
                 else if(page==Page::waiting)v.waiting(request);
                 else if(page==Page::archived)v.archived(hiddenRows,s.offset);
-                else v.home(rows,s.offset,c.tray);
+                else v.home(rows,s.offset,c.tray,filter);
                 s.hits=std::move(v.hits);
             }
             BitBlt(out,0,0,w,h,buffer,0,0,SRCCOPY);SelectObject(buffer,old);DeleteObject(bitmap);DeleteDC(buffer);
         }
         EndPaint(s.h,&ps);
     }
-    void view(Page target){
+    void view(Page target,bool keepInput=false){
         if(target!=Page::settings)stopDownload();
         page=target;main.clear();main.offset=0;detail.clear();
-        if(target!=Page::form&&GetFocus()==edit)SetFocus(main.h);
+        if(target!=Page::form&&(GetFocus()==edit||GetFocus()==tagEdit))SetFocus(main.h);
         resize();
         if(target==Page::form){
-            SetWindowTextW(edit,editing.name.c_str());SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);
+            if(!keepInput){
+                SetWindowTextW(edit,editing.name.c_str());
+                SetWindowTextW(tagEdit,editing.tags.joined().c_str());
+            }
+            SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);
         }
         if(target==Page::home)for(int i=0;i<int(ids.size());i++)if(ids[i]==c.current)main.offset=(i/visibleRows)*visibleRows;
         main.refresh();
@@ -212,8 +253,9 @@ struct App {
         GetMonitorInfoW(MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST),&mi);
         RECT r=mi.rcWork;
         SetWindowPos(fly.h,nullptr,anchor.left,anchor.top,1,1,SWP_NOZORDER|SWP_NOACTIVATE);
-        fly.scale=std::min(GetDpiForWindow(fly.h)/96.f,(r.bottom-r.top-18)/338.f);
-        int w=fly.px(trayW),h=fly.px(View::popupH(int(rows.size())));
+        int popupHeight=View::popupH(trayRows);
+        fly.scale=std::min(GetDpiForWindow(fly.h)/96.f,(r.bottom-r.top-18)/float(popupHeight));
+        int w=fly.px(trayW),h=fly.px(popupHeight);
         int x=(anchor.left+anchor.right-w)/2,y=anchor.top-h-9;
         if(y<r.top+6)y=anchor.bottom+9;
         x=std::max<int>(r.left+6,std::min<int>(r.right-w-6,x));
@@ -384,6 +426,7 @@ struct App {
         }
         Result switched=engine.select(request.id);
         if(switched!=Result::ok){showFailure(switched,created);return;}
+        if(!matchesTag(c.get(c.current)->tags,filter))filter.clear();
         collect();home();
         if(!start.start()){
             restore();note(L"The profile is selected, but Windows could not start Riot. Use Open Riot to retry or check the location in Settings.",true);return;
@@ -413,9 +456,17 @@ struct App {
         editing.name=nameField();
         if(!goodName(editing.name)){note(L"Enter a nickname using 1 to 30 characters. Keep passwords and codes in Riot.",true);SetFocus(edit);return;}
         if(!unique(c,editing.name,editing.id)){note(L"That nickname is already in use. Check archived accounts or choose another name.",true);SetFocus(edit);return;}
+        wchar_t text[513]{};GetWindowTextW(tagEdit,text,513);
+        auto error=parseTags(text,editing.tags.games,editing.tags);
+        if(error!=TagError::none){
+            note(error==TagError::tooMany?L"Use up to 8 custom tags per account. Game labels are separate.":
+                 error==TagError::tooLong?L"Keep each tag to 24 characters or fewer. Separate tags with commas.":
+                 L"Use plain text for custom tags. Separate them with commas.",true);
+            SetFocus(tagEdit);return;
+        }
         if(!editing.id){startRequest(editing);return;}
         Catalog next=c;auto a=next.find(editing.id);if(!a)return;
-        a->name=editing.name;a->landscape=editing.landscape;a->region=editing.region;
+        a->name=editing.name;a->landscape=editing.landscape;a->region=editing.region;a->tags=editing.tags;
         if(store(next))home();
     }
     void setMark(bool verified){
@@ -430,7 +481,7 @@ struct App {
         }
     }
     void turnPage(Surface& s,int amount){
-        int count=int((&s==&main&&page==Page::archived)?hiddenRows.size():rows.size());
+        int count=int(&s==&fly?trayRows.size():page==Page::archived?hiddenRows.size():rows.size());
         int num=(count+visibleRows-1)/visibleRows;
         if(num<2)return;
         s.offset=visibleRows*((num+amount+s.offset/visibleRows)%num);s.clear();s.refresh();
@@ -446,8 +497,10 @@ struct App {
         if(id==closeApp){close();return;}
         if(id==cancelWait&&page==Page::waiting){cancelRequest();return;}
         if(page==Page::waiting)return;
-        if(id>=pickBase&&id<pickBase+int(ids.size())){
-            if(auto a=c.get(ids[id-pickBase]))startRequest(*a);
+        if(id==filterTags&&page==Page::home){chooseFilter();return;}
+        const auto& choices=&s==&fly?trayIds:ids;
+        if(id>=pickBase&&id<pickBase+int(choices.size())){
+            if(auto a=c.get(choices[id-pickBase]))startRequest(*a);
             return;
         }
         if(id>=editBase){
@@ -467,7 +520,7 @@ struct App {
         }
         if(id==back){
             if(page==Page::archived)view(Page::settings);
-            else if(page==Page::settings&&c.items.empty())view(Page::form);
+            else if(page==Page::settings&&c.items.empty())view(Page::form,true);
             else home();
             return;
         }
@@ -487,7 +540,8 @@ struct App {
         }
         if(page==Page::form){
             if(id==save){saveForm();return;}
-            if(id==field){SetFocus(edit);return;}
+            if(id==field||id==tagField){SetFocus(id==field?edit:tagEdit);return;}
+            if(id==gameBase||id==gameBase+1)editing.tags.games^=1u<<(id-gameBase);
             if(id>=colorBase&&id<colorBase+6)editing.landscape=id-colorBase;
             if(id>=regionBase&&id<regionBase+5)editing.region=id-regionBase;
             if(id==runCheck&&editing.id==c.current&&!scanning)check(true);
@@ -526,7 +580,7 @@ struct App {
         if(trayAdded&&c.tray){ShowWindow(fly.h,SW_HIDE);ShowWindow(main.h,SW_HIDE);}
         else DestroyWindow(main.h);
     }
-    void keys(Surface& s,WPARAM key,bool inEdit){
+    void keys(Surface& s,WPARAM key,int input){
         if(performing)return;
         if(key==VK_ESCAPE){
             if(&s==&fly)ShowWindow(fly.h,SW_HIDE);
@@ -536,7 +590,7 @@ struct App {
             return;
         }
         if(key==VK_RETURN||key==VK_SPACE){
-            if(inEdit)act(s,save);
+            if(input)act(s,save);
             else if(s.focus)act(s,s.focus);
             else if(&s==&main&&page==Page::form)act(s,save);
             return;
@@ -544,23 +598,26 @@ struct App {
         bool reverse=key==VK_UP||key==VK_LEFT||(key==VK_TAB&&GetKeyState(VK_SHIFT)<0);
         std::vector<int> order;
         for(auto& h:s.hits){
-            if(&s==&main&&page==Page::form&&h.id==regionBase)order.push_back(field);
+            if(&s==&main&&page==Page::form){
+                if(h.id==regionBase)order.push_back(field);
+                if(h.id==colorBase)order.push_back(tagField);
+            }
             order.push_back(h.id);
         }
         if(order.empty())return;
-        auto it=std::find(order.begin(),order.end(),inEdit?int(field):s.focus);
+        auto it=std::find(order.begin(),order.end(),input?input:s.focus);
         int n=int(order.size());int i=it==order.end()?(reverse?n-1:0):(int(it-order.begin())+(reverse?-1:1)+n)%n;
-        s.focus=order[i];SetFocus(s.focus==field?edit:s.h);s.refresh();
+        s.focus=order[i];SetFocus(s.focus==field?edit:s.focus==tagField?tagEdit:s.h);s.refresh();
     }
     bool pretranslate(const MSG& m){
         if(m.message!=WM_KEYDOWN||!ready||performing)return false;
-        if(m.hwnd!=edit&&m.hwnd!=main.h&&m.hwnd!=fly.h)return false;
-        bool text=m.hwnd==edit;WPARAM k=m.wParam;
+        if(m.hwnd!=edit&&m.hwnd!=tagEdit&&m.hwnd!=main.h&&m.hwnd!=fly.h)return false;
+        int text=m.hwnd==edit?field:m.hwnd==tagEdit?tagField:noAction;WPARAM k=m.wParam;
         if(k==VK_TAB||k==VK_RETURN||k==VK_ESCAPE||(!text&&(k==VK_SPACE||k==VK_UP||k==VK_DOWN||k==VK_LEFT||k==VK_RIGHT))){
             if(!(m.lParam&(1<<30))||k==VK_TAB)keys(m.hwnd==fly.h?fly:main,k,text);
             return true;
         }
-        if(text&&k=='A'&&(GetKeyState(VK_CONTROL)&0x8000)){SendMessageW(edit,EM_SETSEL,0,-1);return true;}
+        if(text&&k=='A'&&(GetKeyState(VK_CONTROL)&0x8000)){SendMessageW(m.hwnd,EM_SETSEL,0,-1);return true;}
         return false;
     }
     void onTimer(UINT_PTR timer){
@@ -627,10 +684,10 @@ struct App {
             if(isFly||page==Page::home||page==Page::archived)turnPage(s,GET_WHEEL_DELTA_WPARAM(w)>0?-1:1);
             return 0;
         case WM_COMMAND:
-            if(reinterpret_cast<HWND>(l)==edit&&(HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS))main.refresh();
+            if((reinterpret_cast<HWND>(l)==edit||reinterpret_cast<HWND>(l)==tagEdit)&&(HIWORD(w)==EN_SETFOCUS||HIWORD(w)==EN_KILLFOCUS))main.refresh();
             break;
         case WM_CTLCOLOREDIT:
-            if(reinterpret_cast<HWND>(l)==edit){
+            if(reinterpret_cast<HWND>(l)==edit||reinterpret_cast<HWND>(l)==tagEdit){
                 auto dc=reinterpret_cast<HDC>(w);SetTextColor(dc,native(hi));SetBkColor(dc,native(panel));
                 return reinterpret_cast<LRESULT>(editBg);
             }
@@ -702,8 +759,11 @@ struct App {
         if(!fly.h)return false;
         edit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_LEFT|ES_AUTOHSCROLL|WS_TABSTOP,0,0,0,0,main.h,
             reinterpret_cast<HMENU>(1001),module,nullptr);
-        if(!edit)return false;
+        tagEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_LEFT|ES_AUTOHSCROLL|WS_TABSTOP,0,0,0,0,main.h,
+            reinterpret_cast<HMENU>(1002),module,nullptr);
+        if(!edit||!tagEdit)return false;
         SendMessageW(edit,EM_SETLIMITTEXT,30,0);
+        SendMessageW(tagEdit,EM_SETLIMITTEXT,512,0);
         int round=2;
         for(HWND h:{main.h,fly.h})DwmSetWindowAttribute(h,33,&round,sizeof(round));
         explorerRestart=RegisterWindowMessageW(L"TaskbarCreated");

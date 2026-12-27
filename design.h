@@ -14,9 +14,13 @@ struct Canvas{
     virtual void path(Path,C,float=0)=0;
     virtual void disk(float,float,float,C)=0;
     virtual void label(int,int,int,const W&,int,bool,C,bool=false)=0;
+    virtual int textWidth(const W& text,int size,bool){return int(text.size())*size*2/3+5;}
     virtual ~Canvas()=default;
 };
-struct Row{W name,region;int art=0;bool current=false;W alert{};};
+struct Row{W name,region;int art=0;bool current=false;W alert{};Tags tags{};};
+inline bool anyTags(const std::vector<Row>& rows){
+    return std::any_of(rows.begin(),rows.end(),[](const Row& r){return r.tags.any();});
+}
 struct Hit{
     int x,y,w,h,id;
     bool has(int a,int b)const{return a>=x&&b>=y&&a<x+w&&b<y+h;}
@@ -25,7 +29,8 @@ enum Action{
     noAction,prefs,minimize,closeApp,add,trayToggle,quit,openApp,back,prev,next,
     save,archive,browse,cancelWait,showArchive,shield,field,openGlyph,
     runCheck,detectToggle,markMfa,clearMark,customColor,selfTest,updateNow,updateFile,
-    themeBase=30,swatchBase=35,colorBase=50,regionBase=75,pickBase=100,editBase=200
+    tagField,filterTags,
+    themeBase=30,swatchBase=35,colorBase=50,regionBase=75,gameBase=82,pickBase=100,editBase=200
 };
 struct View{
     Canvas& g;int hover=0,focus=0;
@@ -116,47 +121,104 @@ struct View{
         g.box(x,cy-10,38,20,10,on?(over?accentOver:accent):(over?dim:muted),on?ring:none);
         g.disk(x+(on?28:10),cy,7,on?deep:0xffffff);
     }
+    static C gameInk(Id bit){
+        return bit==league?(hi==0xf5f7fa?0x96d9ff:0x135a84):(hi==0xf5f7fa?0xffa7b2:0x98203a);
+    }
+    W fitTag(const W& text,int space,int size,int measured){
+        if(measured<=space)return text;
+        // Leave the full value in the editor and filter menu.
+        size_t lo=0,hi=text.size();
+        auto prefix=[&](size_t n){
+            if(n&&text[n-1]>=0xd800&&text[n-1]<=0xdbff)--n;
+            return text.substr(0,n)+L"…";
+        };
+        while(lo+1<hi){
+            size_t mid=(lo+hi)/2;
+            if(g.textWidth(prefix(mid),size,true)<=space)lo=mid;else hi=mid;
+        }
+        return prefix(lo);
+    }
+    void tagStrip(const Tags& tags,int x,int cy,int end,bool compact){
+        const int size=compact?11:12,height=compact?17:20,gap=compact?4:5;
+        const int count=int(tags.custom.size())+int(bool(tags.games&league))+int(bool(tags.games&valorant));
+        int left=count;
+        auto badge=[&](const W& name,Id game){
+            int reserve=left>1?gap+36:0;
+            int room=end-x-reserve;
+            if(room<38&&!game)return false;
+            int measured=g.textWidth(name,size,true);
+            int w=std::min(room,std::min(compact?112:153,measured+12));
+            if(w<24)return false;
+            C ink=game?gameInk(game):hi;
+            g.box(x,cy-height/2,w,height,6,game?mix(bg,ink,14):neutral);
+            g.label(x+2,cy,w-4,fitTag(name,w-8,size,measured),size,true,ink,true);
+            x+=w+gap;--left;return true;
+        };
+        if(tags.games&league)badge(compact?L"LoL":L"League",league);
+        if(tags.games&valorant)badge(compact?L"VAL":L"VALORANT",valorant);
+        for(const auto& name:tags.custom)if(!badge(name,0))break;
+        if(left&&x+34<=end){
+            g.box(x,cy-height/2,34,height,6,neutral);
+            g.label(x,cy,34,L"+"+std::to_wstring(left),size,true,sub,true);
+        }
+    }
     static int homeH(int count){return 194+std::min(count,visibleRows)*92;}
-    void home(const std::vector<Row>& rows,int offset,bool trayOn){
+    void home(const std::vector<Row>& rows,int offset,bool trayOn,const W& filter={}){
         int h=homeH(int(rows.size()));heading();
         g.label(24,98,160,L"Accounts",25,true,hi);
         btn(add,350,80,136,36,L"Add account",true,add);
+        if(anyTags(rows)){
+            bool active=!filter.empty(),over=hit(filterTags,196,80,143,36);
+            C ink=active?mint:hi;
+            g.box(196,80,143,36,8,active?selected:(over?neutralHot:neutral),active?mint:border);
+            g.path({{210,93},{222,93},{217,99},{217,103},{215,105},{215,99},{210,93}},ink,1.5f);
+            W caption=active?(filter==gameNames[0]?L"League":filter):L"Filter tags";
+            g.label(228,98,87,fitTag(caption,85,13,g.textWidth(caption,13,true)),13,true,ink,true);
+            g.path({{318,96},{322,100},{326,96}},ink,1.5f);
+        }
         if(rows.size()>visibleRows){
-            tool(prev,207,99);tool(next,298,99);
-            g.label(224,98,57,std::to_wstring(offset/visibleRows+1)+L" / "+std::to_wstring((rows.size()+visibleRows-1)/visibleRows),13,false,sub,true);
+            tool(prev,207,h-28);tool(next,298,h-28);
+            g.label(224,h-28,57,std::to_wstring(offset/visibleRows+1)+L" / "+std::to_wstring((rows.size()+visibleRows-1)/visibleRows),13,false,sub,true);
         }
         for(int i=offset;i<std::min(int(rows.size()),offset+visibleRows);++i){
             const Row& r=rows[i];int y=135+92*(i-offset);bool on=r.current;
             bool over=hit(pickBase+i,24,y,412,82,13);
             g.box(24,y,462,82,13,on?(over?selectedHot:selected):(over?hot:panel),on?selBorder:edge);
-            art(r.art,40,y+15,52);g.label(108,y+29,189,r.name,17,true,hi);
-            g.label(108,y+54,90,r.region,13,false,sub);
+            bool tagged=r.tags.any();
+            int info=y+(tagged?39:54),action=y+(tagged?29:41);
+            art(r.art,40,y+15,52);g.label(108,y+(tagged?18:29),189,r.name,17,true,hi);
+            g.label(108,info,90,r.region,13,false,sub);
             if(on||!r.alert.empty()){
                 int pos=108+int(r.region.size())*9+16;C mark=r.alert.empty()?mint:warning;
-                g.disk(pos,y+54,3.1f,mark);g.label(pos+10,y+54,128,r.alert.empty()?L"Selected":r.alert,13,false,mark);
+                g.disk(pos,info,3.1f,mark);g.label(pos+10,info,128,r.alert.empty()?L"Selected":r.alert,13,false,mark);
             }
             int bx=306;
-            g.box(bx,y+23,124,36,8,on?(over?accentBtnHot:accentBtn):(over?neutralHot:neutral),on?selBorder:border);
-            C ink=on?mint:hi;g.label(bx+3,y+41,94,on?L"Open Riot":L"Switch",14,true,ink,true);
-            icon(on?openGlyph:pickBase,bx+103,y+41,ink);
-            tool(editBase+i,458,y+41,editBase);
+            g.box(bx,action-18,124,36,8,on?(over?accentBtnHot:accentBtn):(over?neutralHot:neutral),on?selBorder:border);
+            C ink=on?mint:hi;g.label(bx+3,action,94,on?L"Open Riot":L"Switch",14,true,ink,true);
+            icon(on?openGlyph:pickBase,bx+103,action,ink);
+            tool(editBase+i,458,action,editBase);
+            if(tagged)tagStrip(r.tags,108,y+62,470,false);
         }
         rule(h-56);icon(shield,33,h-28,sub);g.label(50,h-28,165,L"Local profiles",13,false,sub);
         g.label(353,h-28,94,L"Close to tray",13,false,sub);toggle(trayToggle,447,h-28,trayOn);
     }
-    static int popupH(int count){return 118+std::min(count,visibleRows)*44;}
+    static int popupH(const std::vector<Row>& rows){
+        return 118+std::min(int(rows.size()),visibleRows)*(anyTags(rows)?62:44);
+    }
     void popup(const std::vector<Row>& rows,int offset){
-        int h=popupH(int(rows.size()));logo(17,17,19);g.label(46,26,130,L"Quick switch",15,true,hi);
+        int h=popupH(rows),step=anyTags(rows)?62:44;logo(17,17,19);g.label(46,26,130,L"Quick switch",15,true,hi);
         if(rows.size()>visibleRows){tool(prev,211,26);tool(next,246,26);}
         g.box(16,51,trayW-32,1,0,edge);
         for(int i=offset;i<std::min(int(rows.size()),offset+visibleRows);i++){
-            auto& r=rows[i];int y=59+(i-offset)*44;
-            bool over=hit(pickBase+i,8,y,trayW-16,42);
-            if(over||r.current)g.box(8,y,trayW-16,42,7,over?hot:selected);
-            art(r.art,18,y+8,26);g.label(55,y+21,115,r.name,14,true,hi);
-            g.label(176,y+21,49,r.region,12,false,sub,true);
-            if(r.alert.empty())icon(r.current?save:pickBase,242,y+21,r.current?mint:sub);
-            else{g.disk(242,y+21,9,warning);g.label(233,y+21,18,L"!",13,true,inkOn(warning),true);}
+            auto& r=rows[i];int y=59+(i-offset)*step;
+            bool over=hit(pickBase+i,8,y,trayW-16,step-2);
+            if(over||r.current)g.box(8,y,trayW-16,step-2,7,over?hot:selected);
+            int mid=y+step/2-1,info=r.tags.any()?y+18:mid;
+            art(r.art,18,mid-13,26);g.label(55,info,115,r.name,14,true,hi);
+            g.label(176,info,49,r.region,12,false,sub,true);
+            if(r.alert.empty())icon(r.current?save:pickBase,242,info,r.current?mint:sub);
+            else{g.disk(242,info,9,warning);g.label(233,info,18,L"!",13,true,inkOn(warning),true);}
+            if(r.tags.any())tagStrip(r.tags,55,y+41,254,true);
         }
         g.box(16,h-49,trayW-32,1,0,edge);
         bool a=hit(openApp,10,h-42,135,34);
@@ -200,35 +262,53 @@ struct View{
         btn(showArchive,24,583,151,37,L"Archived ("+std::to_wstring(count)+L")");
         btn(selfTest,186,583,137,37,L"Check setup");btn(back,364,583,122,37,L"Done",true);
     }
-    static int formH(bool editing){return editing?598:506;}
-    void form(const Account& a,bool first,bool active,bool checking,const W& detail,bool fieldFocus){
+    static int formH(bool editing){return editing?652:608;}
+    static int formTop(bool editing){return editing?128:192;}
+    static int inputTop(bool editing,bool tags){return formTop(editing)+(tags?232:14);}
+    void form(const Account& a,bool first,bool active,bool checking,const W& detail,int fieldFocus){
         bool editing=a.id!=0;title(editing?L"Edit account":first?L"Your first account":L"Add account",!first,first);
         if(!editing){
-            g.label(24,134,462,first?L"Name the Riot profile already on this PC.":L"Relay will open Riot with a fresh local profile.",15,false,hi);
-            g.label(24,158,462,L"Sign in inside Riot and select “Stay signed in”.",14,false,sub);
+            g.label(24,131,462,first?L"Name the Riot profile already on this PC.":L"Relay will open Riot with a fresh local profile.",15,false,hi);
+            g.label(24,154,462,L"Sign in inside Riot and select “Stay signed in”.",14,false,sub);
         }
-        int y=editing?137:200;g.label(24,y,460,L"Nickname",14,true,hi);
-        g.box(24,y+18,462,42,8,panel,fieldFocus?mint:border);
-        g.label(24,y+86,462,L"Region label",14,true,hi);
-        for(int i=0;i<5;i++)option(regionBase+i,24+i*94,y+103,86,regions[i],unsigned(i)==a.region);
-        g.label(24,y+168,230,L"Account icon",14,true,hi);
+        int y=formTop(editing);
+        g.label(24,y,460,L"Nickname",14,true,hi);
+        g.box(24,inputTop(editing,false),462,38,8,panel,fieldFocus==field?mint:border);
+        g.label(24,y+74,462,L"Region label",14,true,hi);
+        for(int i=0;i<5;i++)option(regionBase+i,24+i*94,y+88,86,regions[i],unsigned(i)==a.region);
+        g.label(24,y+146,84,L"Games",14,true,hi);
+        g.label(88,y+146,390,L"Optional   ·   Choose either or both",13,false,sub);
+        for(int i=0;i<2;++i){
+            int x=24+235*i;Id bit=1u<<i;bool on=(a.tags.games&bit)!=0;
+            bool over=hit(gameBase+i,x,y+160,227,36,8);
+            C ink=gameInk(bit);
+            g.box(x,y+160,227,36,8,on?mix(bg,ink,over?19:12):(over?hot:panel),on?ink:border);
+            g.box(x+13,y+170,16,16,4,on?ink:none,on?none:sub);
+            if(on)icon(save,x+21,y+178,inkOn(ink));
+            g.label(x+36,y+178,181,gameNames[i],14,true,on?ink:hi,true);
+        }
+        g.label(24,y+218,118,L"Custom tags",14,true,hi);
+        g.label(142,y+218,344,L"Separate with commas   ·   Up to 8",13,false,sub);
+        g.box(24,inputTop(editing,true),462,38,8,panel,fieldFocus==tagField?mint:border);
+        g.label(24,y+305,88,L"Icon",14,true,hi);
         for(int i=0;i<6;i++){
-            int x=28+i*64;bool over=hit(colorBase+i,x-4,y+183,54,54,13);
-            if(over||int(a.landscape)==i)g.box(x-4,y+183,54,54,13,bg,int(a.landscape)==i?mint:sub);
-            art(i,x,y+187,46);
+            int x=110+i*64;bool over=hit(colorBase+i,x-4,y+278,54,54,13);
+            if(over||int(a.landscape)==i)g.box(x-4,y+278,54,54,13,bg,int(a.landscape)==i?mint:sub);
+            art(i,x,y+282,46);
         }
+        rule(y+342);
         if(editing){
-            rule(392);g.label(24,416,440,L"Sign-in & verification",15,true,hi);
-            g.label(24,441,462,detail,13,false,sub);
-            if(active)btn(runCheck,24,463,126,35,checking?L"Checking…":L"Check now");
-            btn(markMfa,active?161:24,463,181,35,L"Verified 2FA today");
-            btn(clearMark,active?353:216,463,133,35,L"Clear alert");rule(518);
-            if(!active)btn(archive,24,539,114,38,L"Archive");
-            btn(back,247,539,98,38,L"Cancel");btn(save,356,539,130,38,L"Save",true);
+            g.label(24,y+364,440,L"Sign-in & verification",15,true,hi);
+            g.label(24,y+387,462,detail,13,false,sub);
+            if(active)btn(runCheck,24,y+407,126,35,checking?L"Checking…":L"Check now");
+            btn(markMfa,active?161:24,y+407,181,35,L"Verified 2FA today");
+            btn(clearMark,active?353:216,y+407,133,35,L"Clear alert");rule(y+455);
+            if(!active)btn(archive,24,y+470,114,38,L"Archive");
+            btn(back,247,y+470,98,38,L"Cancel");btn(save,356,y+470,130,38,L"Save",true);
         }else{
-            if(!first)btn(back,24,451,108,36,L"Cancel");
-            else g.label(24,469,230,L"No passwords needed here.",13,false,sub);
-            btn(save,308,451,178,36,first?L"Save & open Riot":L"Add & open Riot",true);
+            if(!first)btn(back,24,y+360,108,36,L"Cancel");
+            else g.label(24,y+378,230,L"No passwords needed here.",13,false,sub);
+            btn(save,308,y+360,178,36,first?L"Save & open Riot":L"Add & open Riot",true);
         }
     }
     void waiting(const Account& dest){

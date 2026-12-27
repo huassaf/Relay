@@ -1,4 +1,4 @@
-RELAY 1.0.1   |   Windows 10/11 x64
+RELAY 1.1.0   |   Windows 10/11 x64
 
 GET STARTED
 1. Extract the ZIP to a folder you can write to, such as Documents\Relay.
@@ -21,6 +21,16 @@ GET STARTED
    Exit Riot when Relay asks. In the new profile, sign into your other
    account inside Riot with Stay signed in selected. Check the Riot ID.
    Test a round trip between both accounts before starting a game.
+
+GAMES AND CUSTOM TAGS
+- Open the three dots on an account or choose Add account. Select League
+  of Legends, VALORANT, both or neither. Relay still opens only Riot Client.
+- Enter up to eight comma-separated tags, such as Main, Ranked, Mid lane.
+  Choose Save. To remove a tag, delete it and save again.
+- Filter tags narrows the main list. Choose All accounts to reset it.
+  The tray shows all unarchived accounts. +3 means three more tags.
+- Existing profiles start untagged. After saving tags, use Relay 1.1.0
+  or later because older builds cannot read the new account list.
 
 EVERYDAY USE
 - Choose Switch or click the Relay tray icon and pick an account.
@@ -51,8 +61,8 @@ and the RelaySwitcher folder in Local AppData. They may contain remembered
 sign-ins and should stay private. Never upload either folder for support.
 See the recovery guide at https://github.com/huassaf/Relay#recovery
 
-SHA-256 for the original Relay.exe version 1.0.1
-8eb39e584ce3af941eb8d839a34a6ea2281576b186e0a497af8e8f86e3b5b420
+SHA-256 for the original Relay.exe version 1.1.0
+9af9ccd372d5cb655803b937cee862907dd8155a788e9f456231e2d56d66a935
 To compare in PowerShell from the extracted folder, run
 Get-FileHash .\Relay.exe -Algorithm SHA256
 

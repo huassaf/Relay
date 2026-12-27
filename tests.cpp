@@ -194,8 +194,63 @@ void realDirs(){
     std::cout<<"1,000 real temporary directory exchanges preserved identities and contents.\n";
 }
 #endif
+void tagging(){
+    Tags tags;
+    assert(parseTags(L" Main , Mid lane,  main, , R&D,Ranked,",allGames,tags)==TagError::none);
+    assert(tags.joined()==L"Main, Mid lane, R&D, Ranked");
+    assert(matchesTag(tags,L"")&&matchesTag(tags,L"mid LANE")&&matchesTag(tags,L"League of Legends")&&matchesTag(tags,L"VALORANT"));
+    assert(!matchesTag(tags,L"Mid")&&!matchesTag(tags,L"Other"));
+    assert(parseTags(L"VALORANT, league of legends,Friends",0,tags)==TagError::none);
+    assert(tags.games==allGames&&tags.joined()==L"Friends");
+    assert(parseTags(L"a,b,c,d,e,f,g,h,i",0,tags)==TagError::tooMany);
+    assert(parseTags(W(25,L'x'),0,tags)==TagError::tooLong);
+    assert(parseTags(L"x\ny",0,tags)==TagError::invalid);
+    assert(tags.games==allGames&&tags.joined()==L"Friends");
+    assert(parseTags(L",  ,",0,tags)==TagError::none&&!tags.any());
+    assert(!validTags(Tags{8,{}})&&!validTags(Tags{0,{L"ONE",L"one"}}));
+    assert(!validTags(Tags{0,{L"a,b"}})&&!validTags(Tags{0,{L""}}));
+    assert(!validTags(Tags{0,{L"\u202eunsafe"}}));
+    Mem st;Engine e(st);defaults(e);
+    Bytes legacy=encode(e.c);
+    assert(legacy[3]=='1');
+    Catalog c;assert(decode(legacy,c)&&!c.items.front().tags.any()&&encode(c)==legacy);
+    c.find(1)->tags=Tags{league,{L"Mid",L"Ranked"}};
+    c.find(2)->tags=Tags{valorant,{L"Duo",L"\u0645\u0646\u0641\u0631\u062f"}};
+    assert(e.write(c)==Result::ok);
+    auto bytes=encode(c);assert(bytes[3]=='2');
+    assert(e.select(2)==Result::ok&&e.select(1)==Result::ok);
+    assert(encode(st.saved)==bytes&&st.saved.get(1)->tags.joined()==L"Mid, Ranked");
+    Catalog bad=c;bad.find(1)->tags.games=4;
+    assert(!decode(encode(bad),c));bad=e.c;bad.find(1)->tags.custom.assign(maxTags+1,L"too many");
+    assert(!decode(encode(bad),c));
+    for(size_t i=0;i<bytes.size();++i){
+        auto b=bytes;b[i]^=0x80;assert(!decode(b,c));
+        assert(!decode(Bytes(bytes.begin(),bytes.begin()+i),c));
+    }
+    assert(encode(c)==bytes);
+    for(auto& a:c.items)a.tags={};
+    assert(encode(c)==legacy);
+    auto pending=e.c;pending.pending=2;
+    assert(e.write(pending)==Result::ok&&e.rename(0,1,pending.get(1)->key)==Result::ok);
+    Engine restart(st);restart.c=st.saved;
+    assert(restart.recover()==Result::ok&&encode(restart.c)==bytes);
+    for(Id i=3;i<=limit;++i){
+        auto a=acc(L"Name "+std::to_wstring(i));a.tags={allGames,{L"New"}};
+        Id n;assert(restart.addAccount(a,n)==Result::ok&&restart.c.get(n)->tags.games==allGames);
+    }
+    auto full=restart.c;full.launcher=W(1024,L'x');
+    for(auto& a:full.items){
+        a.name=std::to_wstring(a.id);a.name.resize(30,L'M');
+        a.tags={allGames,{}};
+        for(Id j=0;j<maxTags;++j)a.tags.custom.push_back(W(maxTagChars,wchar_t(L'A'+j)));
+    }
+    full.items.back().hidden=true;
+    auto b=encode(full);
+    assert(b.size()<=maxCatalogBytes&&decode(b,c)&&encode(c)==b&&c.items.back().hidden);
+    std::cout<<"Tag validation, filtering, migration, recovery and "<<b.size()<<"-byte full catalog passed.\n";
+}
 int main(){
-    basic();faults();health();fuzz();
+    tagging();basic();faults();health();fuzz();
     Mem st;Engine en(st);defaults(en);
     for(int i=0;i<10000;i++){assert(en.select(i%2?1:2)==Result::ok);verify(en);}
     std::cout<<"10,000 simulated switches passed.\n";
