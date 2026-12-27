@@ -12,8 +12,9 @@ struct Audit final:Canvas{
     void grad(float,float,float,float,C,C)override{assert(clips);}
     void disk(float,float,float r,C)override{assert(r>0);}
     void path(Path pts,C,float)override{assert(pts.size()<=32);}
-    void label(int x,int y,int len,const W&,int size,bool,C,bool)override{
+    void label(int x,int y,int len,const W& text,int size,bool,C,bool)override{
         assert(x>=0&&x+len<=w&&y-size>=0&&y+size<=h);
+        if(text==L"Open Riot")assert(len>=94);
     }
     void check(const View& v){
         assert(!clips&&!v.hits.empty());

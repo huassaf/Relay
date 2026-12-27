@@ -129,16 +129,16 @@ struct View{
             const Row& r=rows[i];int y=135+92*(i-offset);bool on=r.current;
             bool over=hit(pickBase+i,24,y,412,82,13);
             g.box(24,y,462,82,13,on?(over?selectedHot:selected):(over?hot:panel),on?selBorder:edge);
-            art(r.art,40,y+15,52);g.label(108,y+29,195,r.name,17,true,hi);
+            art(r.art,40,y+15,52);g.label(108,y+29,189,r.name,17,true,hi);
             g.label(108,y+54,90,r.region,13,false,sub);
             if(on||!r.alert.empty()){
                 int pos=108+int(r.region.size())*9+16;C mark=r.alert.empty()?mint:warning;
                 g.disk(pos,y+54,3.1f,mark);g.label(pos+10,y+54,128,r.alert.empty()?L"Selected":r.alert,13,false,mark);
             }
-            int bx=319;
-            g.box(bx,y+23,111,36,8,on?(over?accentBtnHot:accentBtn):(over?neutralHot:neutral),on?selBorder:border);
-            C ink=on?mint:hi;g.label(bx+3,y+41,80,on?L"Open Riot":L"Switch",14,true,ink,true);
-            icon(on?openGlyph:pickBase,bx+90,y+41,ink);
+            int bx=306;
+            g.box(bx,y+23,124,36,8,on?(over?accentBtnHot:accentBtn):(over?neutralHot:neutral),on?selBorder:border);
+            C ink=on?mint:hi;g.label(bx+3,y+41,94,on?L"Open Riot":L"Switch",14,true,ink,true);
+            icon(on?openGlyph:pickBase,bx+103,y+41,ink);
             tool(editBase+i,458,y+41,editBase);
         }
         rule(h-56);icon(shield,33,h-28,sub);g.label(50,h-28,165,L"Local profiles",13,false,sub);

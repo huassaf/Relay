@@ -66,7 +66,7 @@ struct App {
     WPARAM generation=0;
     Id scannedId=0,justLaunched=0;
     int scansLeft=0,cleanupTries=0,incomplete=0;
-    W cleanupHash;
+    updates::Cleanup cleanup;
     updates::Download download;
     ULONGLONG launchedAt=0;
     COLORREF custom[16]{};
@@ -333,9 +333,8 @@ struct App {
         else note(L"Could not read a complete local update file.",true);
     }
     void beginCleanup(const W& cmd){
-        if(cmd.rfind(L"--cleanup=",0)!=0)return;
-        cleanupHash=cmd.substr(10);
-        if(updates::validHash(cleanupHash)){cleanupTries=12;SetTimer(main.h,cleanupTimer,750,nullptr);}
+        cleanup.begin(cmd.rfind(L"--cleanup=",0)==0?cmd.substr(10):W());
+        if(cleanup.active()){cleanupTries=12;SetTimer(main.h,cleanupTimer,750,nullptr);}
     }
     void showFailure(Result r,bool created=false){
         if(c.pending){
@@ -575,9 +574,7 @@ struct App {
         }else if(timer==scanLimit)checked(generation,Prompt::unknown,true);
         else if(timer==updateTimer)updateTick();
         else if(timer==cleanupTimer){
-            if(updates::cleanup(cleanupHash)||--cleanupTries<=0){
-                cleanupHash.clear();KillTimer(main.h,timer);
-            }
+            if(cleanup.attempt()||--cleanupTries<=0)KillTimer(main.h,timer);
         }
     }
     LRESULT route(HWND h,UINT msg,WPARAM w,LPARAM l){
@@ -647,6 +644,7 @@ struct App {
         case WM_DESTROY:
             if(!isFly){
                 closing=true;ready=false;
+                cleanup.attempt();
                 if(trayAdded)Shell_NotifyIconW(NIM_DELETE,&tray);
                 trayAdded=false;
                 if(fly.h&&IsWindow(fly.h))DestroyWindow(fly.h);

@@ -18,6 +18,11 @@ if exist updates\Relay.relayupdate (
   build\verify.exe
   if errorlevel 1 exit /b 1
 )
+if not exist build\Relay-cleanup-test mkdir build\Relay-cleanup-test
+"%ZIG%" c++ -target x86_64-windows-gnu -std=c++17 -O2 -DUNICODE -D_UNICODE cleanup_tests.cpp -lbcrypt -lshell32 -lole32 -luuid -o build\Relay-cleanup-test\Relay.exe
+if errorlevel 1 exit /b 1
+build\Relay-cleanup-test\Relay.exe
+if errorlevel 1 exit /b 1
 if /i "%~1"=="ui" (
   "%ZIG%" c++ -target x86_64-windows-gnu -std=c++17 -O2 -DUNICODE -D_UNICODE ui_tests.cpp build\relay.res -luser32 -lshell32 -lole32 -loleaut32 -luuid -lgdi32 -lgdiplus -lcomdlg32 -ldwmapi -lwintrust -lcrypt32 -lbcrypt -o build\ui_tests.exe
   if errorlevel 1 exit /b 1

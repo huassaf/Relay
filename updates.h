@@ -178,6 +178,46 @@ inline bool apply(const W& arg){
 inline bool cleanup(const W& hash){
     if(!validHash(hash)||_wcsicmp(filename(self()).c_str(),L"Relay.exe"))return true;
     const W path=backup(hash);
-    return !fileExists(path)||removeExact(path,hash);
+    if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES){
+        auto error=GetLastError();
+        return error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND;
+    }
+    return removeExact(path,hash);
 }
+// If the previous process is still exiting or a file is locked, remember
+// exactly which backup to retry. Never scan Downloads or old executables.
+struct Cleanup {
+    W oldHash,receiptHash;
+    W receipt()const{return beside(L"Relay.cleanup");}
+    bool active()const{return validHash(oldHash);}
+    bool attempt(){
+        if(!active())return true;
+        if(!cleanup(oldHash))return false;
+        if(!receiptHash.empty()&&fileExists(receipt())&&!removeExact(receipt(),receiptHash))return false;
+        oldHash.clear();receiptHash.clear();return true;
+    }
+    void begin(const W& requested){
+        oldHash.clear();receiptHash.clear();
+        if(_wcsicmp(filename(self()).c_str(),L"Relay.exe"))return;
+        const bool exists=fileExists(receipt());
+        if(!requested.empty()&&!validHash(requested))return;
+        if(requested.empty()&&!exists)return;
+        oldHash=requested;
+        Bytes image;if(!load(self(),image))return;
+        auto current=fingerprint(image);if(!validHash(current))return;
+        W prefix=L"RLYC01"+current;
+        if(exists){
+            Bytes b;
+            if(!load(receipt(),b)||b.size()!=prefix.size()+64)return;
+            W text(b.begin(),b.end()),found=text.substr(prefix.size());
+            if(text.rfind(prefix,0)!=0||!validHash(found)||(!requested.empty()&&requested!=found))return;
+            oldHash=found;receiptHash=fingerprint(b);
+        }else if(active()){
+            W text=prefix+oldHash;
+            Bytes b(text.begin(),text.end());
+            if(writeNew(receipt(),b))receiptHash=fingerprint(b);
+        }
+        attempt();
+    }
+};
 }
