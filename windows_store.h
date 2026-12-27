@@ -8,7 +8,7 @@
 #include <wintrust.h>
 #include <softpub.h>
 #include <wincrypt.h>
-#include "profiles.h"
+#include "switching.h"
 
 namespace relay {
 struct Handle {
@@ -52,13 +52,18 @@ inline bool fileExists(const W& p){
     auto a=GetFileAttributesW(p.c_str());
     return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));
 }
-inline Result checkRunning(){
+inline Result checkRunning(RunningRiot* report=nullptr){
+    if(report)*report={};
     Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
     if(!snap)return Result::scanError;
     PROCESSENTRY32W item{};item.dwSize=sizeof(item);
     if(!Process32FirstW(snap.h,&item))return Result::scanError;
-    do{if(riotProcess(item.szExeFile))return Result::busy;}while(Process32NextW(snap.h,&item));
-    return GetLastError()==ERROR_NO_MORE_FILES?Result::ok:Result::scanError;
+    do{
+        if(report)report->add(item.szExeFile,Id(item.th32ProcessID));
+        else if(riotProcess(item.szExeFile))return Result::busy;
+    }while(Process32NextW(snap.h,&item));
+    if(GetLastError()!=ERROR_NO_MORE_FILES)return Result::scanError;
+    return report&&report->busy?Result::busy:Result::ok;
 }
 struct WindowsStore:Store {
     W root,storage,profiles,clientParent,client,db;
@@ -123,18 +128,35 @@ struct WindowsStore:Store {
         Bytes b(size.LowPart);DWORD used=0;
         return ReadFile(f.h,b.data(),size.LowPart,&used,nullptr)&&used==size.LowPart&&decode(b,out);
     }
+    W optionsPath()const{return storage+L"\\switching.bin";}
+    bool readPrefs(SwitchPrefs& out)const{
+        out={};
+        if(!lock||!safeBase())return false;
+        const W file=optionsPath();
+        Handle f(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if(!f)return GetLastError()==ERROR_FILE_NOT_FOUND;
+        LARGE_INTEGER size{};
+        if(!fileExists(file)||!GetFileSizeEx(f.h,&size)||size.QuadPart!=12)return false;
+        Bytes b(12);DWORD used=0;
+        return ReadFile(f.h,b.data(),12,&used,nullptr)&&used==12&&SwitchPrefs::read(b,out);
+    }
+    bool savePrefs(const SwitchPrefs& opts){return publish(optionsPath(),opts.encode());}
     bool commit(const Catalog& next)override{
-        if(!lock||!safeBase()||!valid(next))return false;
-        auto a=GetFileAttributesW(db.c_str());
+        return valid(next)&&publish(db,encode(next));
+    }
+private:
+    bool publish(const W& target,const Bytes& b){
+        if(!lock||!safeBase())return false;
+        auto a=GetFileAttributesW(target.c_str());
         if(a!=INVALID_FILE_ATTRIBUTES&&(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return false;
-        Bytes b=encode(next);
         W temp=storage+L"\\write-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".tmp";
         Handle f(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
         if(!f)return false;
         DWORD nw=0;
         bool okay=WriteFile(f.h,b.data(),DWORD(b.size()),&nw,nullptr)&&nw==b.size()&&FlushFileBuffers(f.h);
         f.reset();
-        if(okay&&MoveFileExW(temp.c_str(),db.c_str(),MOVEFILE_WRITE_THROUGH|MOVEFILE_REPLACE_EXISTING))return true;
+        if(okay&&MoveFileExW(temp.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH|MOVEFILE_REPLACE_EXISTING))return true;
         DeleteFileW(temp.c_str()); // only Relay's own unpublished temporary file
         return false;
     }

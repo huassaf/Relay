@@ -5,7 +5,7 @@
 #include <string>
 #include <filesystem>
 #include <fstream>
-#include "profiles.h"
+#include "switching.h"
 using namespace relay;
 namespace fs=std::filesystem;
 struct Mem:Store {
@@ -141,6 +141,77 @@ void fuzz(){
         assert(!decode(bytes,result));
     }
     std::cout<<"Corrupted and truncated catalogs rejected at all "<<b.size()<<" byte positions.\n";
+}
+void switchOptions(){
+    assert(!switchingProfile(0,3)&&!switchingProfile(3,3)&&!switchingProfile(3,0)&&switchingProfile(3,2));
+    for(bool enabled:{false,true})for(bool exit:{false,true}){
+        SwitchPrefs p{enabled,exit},back;
+        auto raw=p.encode();assert(raw.size()==12&&SwitchPrefs::read(raw,back));
+        assert(back.autoClose==enabled&&back.quitAfter==exit);
+        for(size_t i=0;i<raw.size();i++){
+            auto bad=raw;bad[i]^=1;
+            assert(!SwitchPrefs::read(bad,back)&&!SwitchPrefs::read(Bytes(raw.begin(),raw.begin()+i),back));
+        }
+        assert(afterLaunch(p,true,true,false,true)==(exit?AfterLaunch::quit:AfterLaunch::hide));
+        assert(afterLaunch(p,true,false,true,true)==(exit?AfterLaunch::quit:AfterLaunch::normal));
+        assert(afterLaunch(p,false,true,false,true)==AfterLaunch::normal);
+        assert(afterLaunch(p,false,true,true,true)==AfterLaunch::hide);
+        assert(afterLaunch(p,true,true,true,false)==AfterLaunch::normal);
+    }
+    GamePause pause;
+    assert(!pause.approve()&&!pause.observe(GameOpen::none));
+    assert(pause.observe(GameOpen::leagueGame)&&!pause.approve());
+    assert(pause.observe(GameOpen::none)&&!pause.confirming);
+    assert(pause.observe(GameOpen::leagueLobby)&&pause.clear==0);
+    assert(pause.observe(GameOpen::none)&&!pause.confirming);
+    assert(pause.observe(GameOpen::val)&&!pause.confirming);
+    assert(pause.observe(GameOpen::none)&&!pause.confirming);
+    assert(pause.observe(GameOpen::none)&&pause.confirming);
+    for(unsigned n=0;n<1000;n++)assert(pause.observe(GameOpen::none)&&pause.confirming);
+    assert(pause.approve()&&!pause.approve());
+    assert(!pause.observe(GameOpen::none));
+    assert(pause.observe(GameOpen::val)&&pause.observe(GameOpen::none)&&pause.observe(GameOpen::none));
+    assert(pause.confirming&&pause.approve());
+    RunningRiot simultaneous;
+    simultaneous.add(L"LeagueClientUx.exe",2);
+    assert(simultaneous.game==GameOpen::leagueLobby);
+    simultaneous.add(L"League of Legends.exe",4);
+    assert(simultaneous.game==GameOpen::leagueGame);
+    simultaneous.add(L"VALORANT-Win64-Shipping.exe",3);
+    assert(simultaneous.game==GameOpen::both);
+    simultaneous.add(L"RiotClientUpdate.exe",5);assert(simultaneous.game==GameOpen::both);
+    assert(identifyGame(L"VALORANT.exe")==GameOpen::val);
+    assert(identifyGame(L"RiotGamesPatcher.exe")==GameOpen::none);
+    assert(identifyGame(L"LeagueClient.exe")==GameOpen::leagueLobby);
+    assert(identifyGame(L"RiotClientUx.exe")==GameOpen::none);
+    assert(identifyGame(L"2XKO.exe")==GameOpen::other);
+    RunningRiot r;r.add(L"RiotClientServices.exe",1);r.add(L"RiotClientUx.exe",2);
+    r.add(L"RiotClientUxRender.exe",3);r.add(L"vgtray.exe",4);
+    assert(r.canRequest()&&r.has(1)&&r.has(2)&&!r.has(3)&&!r.has(4)&&!r.has(0));
+    ExitPlan p;p.begin(false);
+    for(Time n=0;n<=10000;n+=800)assert(!p.due(r,n));
+    for(const auto* name:{L"LeagueClient.exe",L"LeagueClientUx.exe",L"League of Legends.exe",
+            L"VALORANT.exe",L"VALORANT-Win64-Shipping.exe",L"Legends of Runeterra.exe",
+            L"2XKO.exe",L"RiotGamesPatcher.exe",L"RiotClientUpdate.exe",L"RiotClientUx.exe.fake"}){
+        auto blocked=r;blocked.add(name,42);p.begin(true);
+        assert(blocked.blocked&&!blocked.canRequest()&&!p.due(r,0));
+        for(Time t=800;t<20000;t+=800)assert(!p.due(blocked,t));
+        assert(p.status==ExitStatus::blocked&&!p.due(r,20000)&&p.due(r,20800));
+        p.record(CloseResult::blocked,20800);assert(!p.due(r,21600)&&p.due(r,22400));
+        p.record(CloseResult::sent,22400);assert(!p.due(r,24000)&&p.status==ExitStatus::requested);
+        assert(!p.due(r,28000)&&p.status==ExitStatus::fallback&&!p.due(r,50000));
+    }
+    p.begin(true);assert(!p.due(r,0)&&p.due(r,800));p.record(CloseResult::unsafe,800);
+    assert(!p.due(r,1600)&&p.status==ExitStatus::fallback);
+    p.begin(true);int attempts=0;
+    for(Time t=0;t<60000;t+=800)if(p.due(r,t)){++attempts;p.record(CloseResult::noWindow,t);}
+    assert(attempts==6&&p.status==ExitStatus::fallback);
+    p.begin(true);RunningRiot helper;helper.add(L"RiotClientUxRender.exe",20);
+    for(Time t=0;t<60000;t+=800)assert(!p.due(helper,t));
+    assert(p.status==ExitStatus::fallback);
+    p.begin(true);assert(!p.due(r,0));p.begin(false);
+    assert(!p.due(r,800)&&!p.attempted&&p.status==ExitStatus::manual);
+    std::cout<<"Switch preferences, shutdown guards, cancellation, refusal and timeout passed.\n";
 }
 void health(){
     auto p=acc(L"NA");
@@ -318,7 +389,7 @@ void tagging(){
     std::cout<<"Tag validation, filtering, migration, recovery and "<<b.size()<<"-byte full catalog passed.\n";
 }
 int main(){
-    icons();tagging();basic();faults();health();fuzz();
+    switchOptions();icons();tagging();basic();faults();health();fuzz();
     Mem st;Engine en(st);defaults(en);
     for(int i=0;i<10000;i++){assert(en.select(i%2?1:2)==Result::ok);verify(en);}
     std::cout<<"10,000 simulated switches passed.\n";

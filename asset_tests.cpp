@@ -22,6 +22,8 @@ bool exercise(){
         if(!check(c,80))return false;
         if(++count%50==0){printf("DECODED_%d\n",count);fflush(stdout);}
     }
+    cache.release();
+    for(const auto& slot:cache.slots)if(slot.id||slot.stream||slot.image)return false;
     if(!check(artwork::characters[0],80))return false;
     Art broken=artwork::marks[1];broken.id=98765;broken.offset=artwork::bytes;
     return cache.fetch(broken)==nullptr;

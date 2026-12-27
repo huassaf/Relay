@@ -24,6 +24,19 @@ int main(){
         SetWindowTextW(a.tagEdit,L"Duo, Ranked");a.act(a.main,gameBase);
         a.act(a.main,prefs);render(a);TEST(a.page==Page::settings);
         TEST(a.main.at(a.main.px(260),a.main.px(500))==updateNow);
+        TEST(!a.options.autoClose&&!a.options.quitAfter);
+        TEST(a.main.at(a.main.px(130),a.main.px(370))==switchOptions);
+        a.act(a.main,switchOptions);render(a);
+        TEST(a.page==Page::switching);
+        TEST(a.main.at(a.main.px(120),a.main.px(265))==automaticMode);
+        TEST(a.main.at(a.main.px(120),a.main.px(502))==quitMode);
+        a.act(a.main,automaticMode);a.act(a.main,quitMode);render(a);
+        SwitchPrefs savedOptions;
+        TEST(a.disk.readPrefs(savedOptions)&&savedOptions.autoClose&&savedOptions.quitAfter);
+        TEST(a.options.quitAfter&&a.options.autoClose);
+        a.act(a.main,stayMode);a.act(a.main,manualMode);render(a);
+        TEST(a.disk.readPrefs(savedOptions)&&!savedOptions.autoClose&&!savedOptions.quitAfter);
+        a.keys(a.main,VK_ESCAPE,noAction);render(a);TEST(a.page==Page::settings);
         a.act(a.main,themeBase+1);a.act(a.main,swatchBase+4);render(a);
         TEST(a.c.theme==1&&a.c.accent==swatches[4]);
         a.act(a.main,themeBase+2);render(a);TEST(bg==0);
@@ -98,21 +111,73 @@ int main(){
         TEST(a.page==Page::form&&a.editing.iconId==28169796);
         Account queued=a.editing;queued.name=L"Third";
         TEST(parseTags(L"Friends",queued.tags.games,queued.tags)==TagError::none);
-        a.request=queued;a.waitForExit();a.act(a.main,cancelWait);render(a);
+        a.options.autoClose=true;
+        a.request=queued;a.waitForExit();render(a);
+        TEST(a.exitPlan.status==ExitStatus::manual&&!a.changing());
+        a.act(a.main,askOnce);TEST(a.exitPlan.status==ExitStatus::manual);
+        a.act(a.main,cancelWait);render(a);
         GetWindowTextW(a.tagEdit,draft,100);
         TEST(a.page==Page::form&&a.editing.tags.games==valorant&&W(draft)==L"Friends");
         a.act(a.main,back);render(a);
         a.request=*a.c.get(1);a.waitForExit();render(a);TEST(a.page==Page::waiting);
-        a.act(a.main,cancelWait);TEST(a.page==Page::home&&a.c.current==2);
+        TEST(a.exitPlan.status==ExitStatus::preparing&&a.changing());
+        a.act(a.main,cancelWait);TEST(a.page==Page::home&&a.c.current==2&&!a.gate.waiting);
+        a.options.autoClose=false;
+        a.request=*a.c.get(1);a.waitForExit();render(a);
+        TEST(a.main.at(a.main.px(340),a.main.px(350))==askOnce);
+        a.act(a.main,askOnce);TEST(a.exitPlan.status==ExitStatus::preparing&&!a.options.autoClose);
+        a.keys(a.main,VK_ESCAPE,noAction);a.onTimer(waitTimer);
+        TEST(!a.gate.waiting&&a.exitPlan.status==ExitStatus::manual&&a.page==Page::home&&a.c.current==2);
+        puts("SWITCH_OPTIONS_OK");fflush(stdout);
+        // A refused race or an entire game played after the switch was queued
+        // must never bypass the user's decision, even if Riot closes as well.
+        for(bool automatic:{false,true}){
+            a.options.autoClose=automatic;
+            a.request=*a.c.get(1);a.waitForExit(GameOpen::val);render(a);
+            TEST(a.gamePause.game==GameOpen::val);
+            a.act(a.main,askOnce);a.act(a.main,confirmSwitch);
+            TEST(!a.gamePause.confirming&&!a.exitPlan.attempted&&a.c.current==2);
+            RunningRiot leagueOpen;leagueOpen.add(L"LeagueClient.exe",12);
+            RunningRiot onlyClient;onlyClient.add(L"RiotClientServices.exe",13);
+            a.waitObservation(Result::ok,{});TEST(!a.gamePause.confirming);
+            a.waitObservation(Result::busy,leagueOpen);
+            TEST(a.gamePause.game==GameOpen::leagueLobby&&a.gamePause.clear==0);
+            a.waitObservation(Result::busy,onlyClient);TEST(!a.gamePause.confirming);
+            a.waitObservation(Result::busy,onlyClient);render(a);
+            TEST(a.gamePause.confirming&&!a.exitPlan.attempted&&a.main.focus==cancelWait);
+            TEST(a.main.at(a.main.px(329),a.main.px(355))==confirmSwitch);
+            for(int n=0;n<6;++n){a.onTimer(waitTimer);a.waitObservation(Result::ok,{});}
+            TEST(a.gamePause.confirming&&a.c.current==2&&a.page==Page::waiting);
+            a.act(a.main,confirmSwitch);
+            TEST(!a.gamePause.confirming&&a.page==Page::waiting&&a.c.current==2);
+            a.waitObservation(Result::busy,leagueOpen);
+            a.waitObservation(Result::ok,{});a.waitObservation(Result::ok,{});render(a);
+            TEST(a.gamePause.confirming&&a.page==Page::waiting&&a.c.current==2);
+            a.keys(a.main,VK_ESCAPE,noAction);a.onTimer(waitTimer);render(a);
+            TEST(a.page==Page::home&&a.c.current==2&&!a.gate.waiting&&!a.request.id);
+        }
+        puts("POST_GAME_APPROVAL_OK");fflush(stdout);
         a.popup();UpdateWindow(a.fly.h);TEST(a.fly.at(a.fly.px(40),a.fly.px(80))==pickBase);
         a.act(a.fly,openApp);TEST(IsWindowVisible(a.main.h));
         Catalog saved;TEST(a.disk.read(saved)&&saved.theme==2&&saved.current==2&&saved.get(2)->verified);
         TEST(saved.get(2)->iconId==65639);
         TEST(saved.get(1)->tags.joined()==L"Main"&&saved.get(2)->tags.games==league);
-        a.act(a.main,quit);
+        // Feed a successful launch notification without launching any game.
+        a.c.detect=true;
+        const bool realTray=a.trayAdded;
+        a.trayAdded=true;
+        a.launched(true,true);TEST(!IsWindowVisible(a.main.h)&&a.scansLeft==3);
+        for(auto& slot:a.artCache.slots)TEST(!slot.image&&!slot.stream);
+        a.stopChecks();a.trayAdded=realTray;a.restore();render(a);
+        a.options.quitAfter=true;
+        a.launched(false,false);TEST(IsWindow(a.main.h));
+        a.launched(true,false);
+        TEST(!IsWindow(a.main.h)&&!a.trayAdded&&!a.scansLeft&&a.closing);
+        puts("RELAY_HIDE_AND_QUIT_OK");fflush(stdout);
         a.disk.lock.reset();
         if(a.disk.safeBase()){
             for(Id i:{0u,1u,2u})RemoveDirectoryW(a.disk.path(i).c_str());
+            DeleteFileW(a.disk.optionsPath().c_str());
             DeleteFileW(a.disk.db.c_str());DeleteFileW((a.disk.storage+L"\\instance.lock").c_str());
             RemoveDirectoryW(a.disk.profiles.c_str());RemoveDirectoryW(a.disk.storage.c_str());
             RemoveDirectoryW(a.disk.clientParent.c_str());

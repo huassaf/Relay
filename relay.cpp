@@ -6,13 +6,14 @@
 #include <commdlg.h>
 #include <ctime>
 #include "prompt_check.h"
+#include "client_exit.h"
 
 namespace relay {
 constexpr wchar_t winClass[]=L"Relay.ProfileSwitcher.9B15448D";
 constexpr wchar_t titleText[]=L"Relay";
 constexpr UINT trayCallback=WM_APP+2,showExisting=WM_APP+3;
 constexpr UINT_PTR waitTimer=1,scanTimer=2,scanLimit=3,updateTimer=4,cleanupTimer=5;
-enum class Page { home, form, settings, archived, waiting, gallery };
+enum class Page { home, form, settings, archived, waiting, gallery, switching };
 inline Time now(){return static_cast<Time>(std::time(nullptr));}
 inline W explain(Result r){
     switch(r){
@@ -63,6 +64,10 @@ struct App {
     Account editing,request;
     W automaticPath,detail,filter;
     WaitGate gate;
+    SwitchPrefs options;
+    ExitPlan exitPlan;
+    GamePause gamePause;
+    bool changing()const{return switchingProfile(c.current,request.id);}
     std::vector<Row> rows,trayRows,hiddenRows;
     std::vector<Id> ids,trayIds,hiddenIds;
     WPARAM generation=0;
@@ -96,6 +101,7 @@ struct App {
         if(page==Page::gallery)return View::galleryHeight;
         if(page==Page::archived)return 546;
         if(page==Page::settings)return 640;
+        if(page==Page::switching)return View::optionsHeight;
         return View::homeH(int(rows.size()));
     }
     void resize(bool first=false){
@@ -205,7 +211,8 @@ struct App {
                     v.form(editing,c.items.empty(),a&&a->id==c.current,scanning,
                         detail.empty()&&a?describe(*a):detail,GetFocus()==edit?field:GetFocus()==tagEdit?tagField:noAction);
                 }else if(page==Page::settings)v.settings(c,launcher(),int(hiddenRows.size()),download.active(),updates::version());
-                else if(page==Page::waiting)v.waiting(request);
+                else if(page==Page::switching)v.switching(options,c.tray);
+                else if(page==Page::waiting)v.waiting(request,exitPlan.status,changing(),gamePause);
                 else if(page==Page::archived)v.archived(hiddenRows,s.offset);
                 else v.home(rows,s.offset,c.tray,filter);
                 s.hits=std::move(v.hits);
@@ -216,6 +223,9 @@ struct App {
     }
     void view(Page target,bool keepInput=false){
         if(target!=Page::settings)stopDownload();
+        if(page==Page::gallery&&target!=page){
+            picker=Gallery{};artCache.release();
+        }
         page=target;main.clear();main.offset=0;detail.clear();
         if((target!=Page::form&&(GetFocus()==edit||GetFocus()==tagEdit))||
            (target!=Page::gallery&&GetFocus()==queryEdit))SetFocus(main.h);
@@ -418,16 +428,77 @@ struct App {
         note(why,true);
     }
     void cancelRequest(){
-        KillTimer(main.h,waitTimer);gate.cancel();
+        KillTimer(main.h,waitTimer);gate.cancel();exitPlan.begin(false);gamePause={};
         if(!request.id){editing=request;view(Page::form);}else home();
         request={};
     }
-    void waitForExit(){
+    bool pausedForGame(GameOpen current){
+        if(gamePause.confirming)return true;
+        GameOpen prior=gamePause.game;
+        if(!gamePause.observe(current))return false;
+        gate.clear=0;exitPlan.ready=0;
+        if(gamePause.confirming){
+            // A prompt has no countdown. Stale timer messages are ignored.
+            KillTimer(main.h,waitTimer);main.clear();main.focus=cancelWait;
+            restore();main.refresh();
+        }else if(gamePause.game!=prior){
+            main.clear();main.refresh();
+        }
+        return true;
+    }
+    void waitForExit(GameOpen game=GameOpen::none){
         gate.waiting=true;gate.clear=0;
-        if(page!=Page::waiting){view(Page::waiting);restore();}
+        if(page!=Page::waiting){
+            gamePause={};exitPlan.begin(changing()&&options.autoClose);
+            view(Page::waiting);restore();
+        }
+        if(game!=GameOpen::none)pausedForGame(game);
+        if(gamePause.confirming)return;
         if(!SetTimer(main.h,waitTimer,800,nullptr)){cancelRequest();note(L"Could not start a wait. Exit Riot and try again.",true);}
     }
+    void waitObservation(Result q,const RunningRiot& report){
+        if(page!=Page::waiting||gamePause.confirming)return;
+        if(q==Result::scanError){cancelRequest();restore();note(explain(q),true);return;}
+        if(pausedForGame(report.game))return;
+        if(gate.consume(q)){finishRequest();return;}
+        if(!changing())return;
+        ExitStatus prior=exitPlan.status;
+        if(exitPlan.due(report,GetTickCount64())){
+            // Do not close a working client if either profile cannot be used.
+            CloseResult result=CloseResult::unsafe;
+            GameOpen late=GameOpen::none;
+            if(engine.healthy(c.current)&&engine.healthy(request.id)&&!c.pending)
+                result=clientExit::request(report,launcher(),&late);
+            exitPlan.record(result,GetTickCount64());
+            if(late!=GameOpen::none)pausedForGame(late);
+        }
+        if(prior!=exitPlan.status)main.refresh();
+    }
+    void waitTick(){
+        if(page!=Page::waiting||gamePause.confirming)return;
+        RunningRiot report;auto q=checkRunning(&report);
+        waitObservation(q,report);
+    }
+    void approveSwitch(){
+        if(page!=Page::waiting||!gamePause.approve())return;
+        main.clear();main.refresh();
+        waitForExit();
+        waitTick(); // Fresh scan, including games started while the prompt was open.
+    }
+    void launched(bool switched,bool wasWaiting){
+        auto action=afterLaunch(options,switched,c.tray&&trayAdded,wasWaiting,true);
+        request={};exitPlan.begin(false);gamePause={};
+        if(action==AfterLaunch::quit){
+            stopChecks();
+            DestroyWindow(main.h);
+            return;
+        }
+        if(c.detect){scansLeft=3;SetTimer(main.h,scanTimer,4000,nullptr);}
+        if(action==AfterLaunch::hide)ShowWindow(main.h,SW_HIDE);
+        if(!IsWindowVisible(main.h)&&!IsWindowVisible(fly.h))artCache.release();
+    }
     void finishRequest(){
+        if(gamePause.confirming||gamePause.game!=GameOpen::none)return;
         KillTimer(main.h,waitTimer);gate.cancel();
         if(launcher().empty()||!localExecutable(launcher())){
             if(!browseForClient()){cancelRequest();restore();return;}
@@ -438,10 +509,11 @@ struct App {
             note(L"Relay could not confirm the Riot Games signature on RiotClientServices.exe. Check the location in Settings. Your profile was left in place.",true);return;
         }
         if(!request.id||request.id!=c.current){
-            auto status=checkRunning();
-            if(status==Result::busy){waitForExit();return;}
+            RunningRiot latest;auto status=checkRunning(&latest);
+            if(status==Result::busy){waitForExit(latest.game);return;}
             if(status!=Result::ok){showFailure(status);return;}
         }
+        const bool switchedProfile=changing();
         bool wasWaiting=page==Page::waiting,created=false;
         if(!request.id){
             if(c.items.empty()&&!diskTest(disk.root)){
@@ -460,9 +532,7 @@ struct App {
             restore();note(L"The profile is selected, but Windows could not start Riot. Use Open Riot to retry or check the location in Settings.",true);return;
         }
         launchedAt=GetTickCount64();justLaunched=c.current;
-        if(c.detect){scansLeft=3;SetTimer(main.h,scanTimer,4000,nullptr);}
-        if(wasWaiting&&trayAdded)ShowWindow(main.h,SW_HIDE);
-        request={};
+        launched(switchedProfile,wasWaiting);
     }
     void startRequest(Account a){
         if(c.pending||page==Page::waiting)return;
@@ -470,10 +540,10 @@ struct App {
             if(a.id==justLaunched)return;
             restore();note(L"Riot is still starting. Give it a moment before switching again.");return;
         }
-        stopChecks();stopDownload();request=std::move(a);
+        stopChecks();stopDownload();gamePause={};request=std::move(a);
         if(request.id&&request.id==c.current){finishRequest();return;}
-        Result q=checkRunning();
-        if(q==Result::busy){waitForExit();return;}
+        RunningRiot first;Result q=checkRunning(&first);
+        if(q==Result::busy){waitForExit(first.game);return;}
         if(q!=Result::ok){showFailure(q);return;}
         finishRequest();
     }
@@ -527,7 +597,14 @@ struct App {
         if(id==minimize){ShowWindow(main.h,SW_MINIMIZE);return;}
         if(id==closeApp){close();return;}
         if(id==cancelWait&&page==Page::waiting){cancelRequest();return;}
-        if(page==Page::waiting)return;
+        if(page==Page::waiting){
+            if(id==confirmSwitch){approveSwitch();return;}
+            if(gamePause.confirming||gamePause.game!=GameOpen::none)return;
+            if(id==askOnce&&changing()&&exitPlan.status==ExitStatus::manual){
+                exitPlan.begin(true);main.clear();main.refresh();
+            }
+            return;
+        }
         if(page==Page::gallery && &s==&main){
             if(id==back){leavePicker();return;}
             if(id==championTab||id==agentTab){
@@ -564,7 +641,7 @@ struct App {
             view(Page::settings);return;
         }
         if(id==back){
-            if(page==Page::archived)view(Page::settings);
+            if(page==Page::archived||page==Page::switching)view(Page::settings);
             else if(page==Page::settings&&c.items.empty())view(Page::form,true);
             else home();
             return;
@@ -600,7 +677,17 @@ struct App {
             }
             main.refresh();return;
         }
+        if(page==Page::switching){
+            SwitchPrefs next=options;
+            if(id==manualMode||id==automaticMode)next.autoClose=id==automaticMode;
+            else if(id==stayMode||id==quitMode)next.quitAfter=id==quitMode;
+            else return;
+            if(next.autoClose==options.autoClose&&next.quitAfter==options.quitAfter)return;
+            if(!disk.savePrefs(next)){note(L"Could not save switching options. The previous choices are still active.",true);return;}
+            options=next;main.refresh();return;
+        }
         if(page!=Page::settings)return;
+        if(id==switchOptions){view(Page::switching);return;}
         if(id==updateNow){startDownload();return;}
         if(id==updateFile){openDownload();return;}
         if(id==browse){browseForClient();return;}
@@ -676,9 +763,7 @@ struct App {
     void onTimer(UINT_PTR timer){
         if(performing||closing)return;
         if(timer==waitTimer&&page==Page::waiting){
-            Result q=checkRunning();
-            if(q==Result::scanError){cancelRequest();restore();note(explain(q),true);return;}
-            if(gate.consume(q)){Busy lock(performing);finishRequest();}
+            Busy lock(performing);waitTick();
         }else if(timer==scanTimer){
             KillTimer(main.h,timer);if(scansLeft>0){--scansLeft;check(false);}
         }else if(timer==scanLimit)checked(generation,Prompt::unknown,true);
@@ -692,6 +777,9 @@ struct App {
         if(explorerRestart&&msg==explorerRestart&&!isFly){trayAdded=false;ensureTray();return 0;}
         switch(msg){
         case WM_ERASEBKGND:return 1;
+        case WM_SHOWWINDOW:
+            if(!w&&ready&&!IsWindowVisible(isFly?main.h:fly.h))artCache.release();
+            break;
         case WM_PAINT:if(ready){paint(s);return 0;}break;
         case WM_ACTIVATE:
             if(isFly&&LOWORD(w)==WA_INACTIVE)ShowWindow(h,SW_HIDE);
@@ -800,6 +888,8 @@ struct App {
             }
             note(L"Relay reconciled an interrupted switch. The selected folder is now "+c.get(c.current)->name+L". Check the account inside Riot before playing.");
         }
+        if(!disk.readPrefs(options))
+            note(L"Relay could not read switching options. Automatic closing is off. Save your choices again in Settings.",true);
         automaticPath=autoPath();applyTheme();
         for(int i=0;i<16;i++)custom[i]=native(swatches[i%8]);
         small=static_cast<HICON>(LoadImageW(module,MAKEINTRESOURCEW(101),IMAGE_ICON,

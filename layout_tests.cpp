@@ -68,13 +68,36 @@ int main(){
             data.search(game==league?L"kaisa":L"kayo");render(0,true);
             data.search(L"missing portrait");render(5,false);
         }
-        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.2.0");s.check(sv);pages++;
+        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.3.0");s.check(sv);pages++;
         for(int i=0;i<4;i++){
             Account a;a.id=i>1?1u:0u;a.tags.games=i;a.iconId=(i%2)?28169796:65639;
             Audit b(width,View::formH(a.id));View bv(b,save,colorBase);bv.form(a,i==0,i==2,false,L"",tagField);
             b.check(bv);pages++;
         }
-        Audit u(width,399);View uv(u);uv.waiting(Account{});u.check(uv);pages++;
+        for(bool au:{false,true})for(bool quitAfter:{false,true})for(bool tray:{false,true}){
+            Audit m(width,View::optionsHeight);View mv(m,automaticMode,stayMode);
+            mv.switching(SwitchPrefs{au,quitAfter},tray);m.check(mv);++pages;
+        }
+        for(auto game:{GameOpen::val,GameOpen::leagueLobby,GameOpen::leagueGame,GameOpen::both,GameOpen::other})
+        for(bool known:{false,true})for(bool automatic:{false,true})for(bool confirm:{false,true}){
+            Account target;target.name=L"Afterglow";target.id=known?2:0;target.region=1;
+            GamePause pause;pause.observe(game);pause.confirming=confirm;
+            Audit u(width,399);View uv(u);
+            uv.waiting(target,automatic?ExitStatus::preparing:ExitStatus::manual,known,pause);
+            u.check(uv);int yes=0,no=0;
+            for(auto hit:uv.hits){
+                assert(hit.id!=askOnce);
+                if(hit.id==confirmSwitch)++yes;
+                if(hit.id==cancelWait)++no;
+            }
+            assert(yes==int(confirm)&&no==1);++pages;
+        }
+        for(bool canAsk:{false,true})for(auto reason:{ExitStatus::manual,ExitStatus::preparing,
+                ExitStatus::blocked,ExitStatus::requested,ExitStatus::fallback}){
+            Audit u(width,399);View uv(u);uv.waiting(Account{},reason,canAsk);u.check(uv);
+            int count=0;for(auto hit:uv.hits)if(hit.id==askOnce)++count;
+            assert(count==int(canAsk&&reason==ExitStatus::manual));++pages;
+        }
     }
     std::cout<<pages<<" page layouts and 3,000 custom color combinations passed.\n";
 }

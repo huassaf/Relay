@@ -1,4 +1,4 @@
-RELAY 1.2.0   |   Windows 10/11 x64
+RELAY 1.3.0   |   Windows 10/11 x64
 
 GET STARTED
 1. Extract the ZIP to a folder you can write to, such as Documents\Relay.
@@ -43,10 +43,23 @@ GAMES AND CUSTOM TAGS
 - Existing tags carry over. Game logos appear next to their labels.
   Accounts with tags and only original icons require Relay 1.1.0 or later.
 
+SWITCHING OPTIONS
+- Choose Settings > Switching options. Wait for me is the default.
+  Choose Ask Riot to exit for automatic close requests on saved switches.
+  In Riot, set Close Window to Exit application if available. If Riot stays
+  running, right-click its tray icon and choose Exit. Relay never forces it.
+- Pick Stay in tray for quick switching or Quit Relay to exit after a switch.
+  Quit Relay removes the tray icon and skips automatic sign-in checks.
+  With Close to tray off, Keep Relay open leaves the main window available.
+- These choices apply to switches between existing profiles. You can check
+  Relay.exe in Task Manager > Details for its individual memory use.
+
 EVERYDAY USE
 - Choose Switch or click the Relay tray icon and pick an account.
-  If Riot is running, choose Exit on Riot's tray icon. Relay will wait and
-  then open the client. Cancel switch stops the queued change.
+  If a game or League lobby is open, finish playing and close it. Relay
+  will show the destination and ask "Still want to switch?" Choose Yes,
+  switch to continue or Cancel to keep your profile. There is no timeout.
+  A close request already sent to Riot cannot be recalled.
 - Selected refers to a local folder. Only Riot can confirm the account.
   The region is a label. It does not transfer an account between servers.
 - Use the three dots on a row to rename it, change its icon, check a
@@ -72,8 +85,8 @@ and the RelaySwitcher folder in Local AppData. They may contain remembered
 sign-ins and should stay private. Never upload either folder for support.
 See the recovery guide at https://github.com/huassaf/Relay#recovery
 
-SHA-256 for the original Relay.exe version 1.2.0
-ca409e8dfb8af884ba286231436099294d54beaf69d4c11ad820f5b591cdce4b
+SHA-256 for the original Relay.exe version 1.3.0
+96646403982a9d5da00a59e06904dd1c075cce287a2c2e2f044582ee902e18a4
 To compare in PowerShell from the extracted folder, run
 Get-FileHash .\Relay.exe -Algorithm SHA256
 

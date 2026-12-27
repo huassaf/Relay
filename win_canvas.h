@@ -35,6 +35,10 @@ struct ArtCache {
         HGLOBAL data=LoadResource(module,r);if(!data)return;
         bytes=static_cast<const unsigned char*>(LockResource(data));length=size;
     }
+    void release(){
+        for(auto& slot:slots)slot.clear();
+        cursor=0;
+    }
     ArtCache(const ArtCache&)=delete;
     ArtCache& operator=(const ArtCache&)=delete;
     G::Bitmap* fetch(const Art& a){
