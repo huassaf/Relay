@@ -66,6 +66,9 @@ struct App {
     WaitGate gate;
     SwitchPrefs options;
     ExitPlan exitPlan;
+    std::shared_ptr<clientExit::NormalJob> closeJob;
+    Stamps askedClients;
+    Time jobSince=0;
     GamePause gamePause;
     bool changing()const{return switchingProfile(c.current,request.id);}
     std::vector<Row> rows,trayRows,hiddenRows;
@@ -427,8 +430,15 @@ struct App {
         if(created)why+=L"\n\nThe new profile is saved. Choose it again to finish setup.";
         note(why,true);
     }
+    void stopJob(){
+        if(closeJob)closeJob->canceled=true;
+        closeJob.reset();
+    }
+    void clearExit(){
+        stopJob();askedClients.clear();exitPlan.begin(false);
+    }
     void cancelRequest(){
-        KillTimer(main.h,waitTimer);gate.cancel();exitPlan.begin(false);gamePause={};
+        KillTimer(main.h,waitTimer);gate.cancel();clearExit();gamePause={};
         if(!request.id){editing=request;view(Page::form);}else home();
         request={};
     }
@@ -436,7 +446,7 @@ struct App {
         if(gamePause.confirming)return true;
         GameOpen prior=gamePause.game;
         if(!gamePause.observe(current))return false;
-        gate.clear=0;exitPlan.ready=0;
+        gate.clear=0;stopJob();exitPlan.interrupt();
         if(gamePause.confirming){
             // A prompt has no countdown. Stale timer messages are ignored.
             KillTimer(main.h,waitTimer);main.clear();main.focus=cancelWait;
@@ -449,30 +459,66 @@ struct App {
     void waitForExit(GameOpen game=GameOpen::none){
         gate.waiting=true;gate.clear=0;
         if(page!=Page::waiting){
-            gamePause={};exitPlan.begin(changing()&&options.autoClose);
+            gamePause={};clearExit();exitPlan.begin(changing()&&options.autoClose);
             view(Page::waiting);restore();
         }
         if(game!=GameOpen::none)pausedForGame(game);
         if(gamePause.confirming)return;
         if(!SetTimer(main.h,waitTimer,800,nullptr)){cancelRequest();note(L"Could not start a wait. Exit Riot and try again.",true);}
     }
+    bool safeToClose(){
+        return changing()&&engine.healthy(c.current)&&engine.healthy(request.id)&&!c.pending;
+    }
+    void endAfterConsent(){
+        // The button handler has consumed a single confirmation. There is
+        // no path from a timer or a game-approval click to this action.
+        GameOpen late=GameOpen::none;
+        auto result=safeToClose()?clientExit::endConfirmed(launcher(),askedClients,late)
+                                 :clientExit::EndResult::unsafe;
+        if(result==clientExit::EndResult::blocked)exitPlan.status=ExitStatus::blocked;
+        if(result==clientExit::EndResult::unsafe)exitPlan.status=ExitStatus::unverified;
+        if(result==clientExit::EndResult::denied)exitPlan.status=ExitStatus::denied;
+        main.clear();main.refresh();gate.clear=0;
+        if(late!=GameOpen::none)pausedForGame(late);
+    }
     void waitObservation(Result q,const RunningRiot& report){
         if(page!=Page::waiting||gamePause.confirming)return;
         if(q==Result::scanError){cancelRequest();restore();note(explain(q),true);return;}
-        if(pausedForGame(report.game))return;
+        auto prior=exitPlan.status;
+        auto nowMs=GetTickCount64();
+        GameOpen observed=report.game;
+        if(closeJob){
+            auto state=closeJob->result.load();
+            if(state!=CloseResult::pending){
+                observed=combineGames(observed,closeJob->late);
+                if(state==CloseResult::sent||state==CloseResult::noWindow)
+                    askedClients=closeJob->stamps;
+                closeJob.reset();exitPlan.record(state,nowMs);
+            }else if(report.blocked||!report.busy||nowMs-jobSince>=12000){
+                stopJob();
+                exitPlan.record(report.blocked?CloseResult::blocked:CloseResult::unsafe,nowMs);
+            }
+        }
+        if(pausedForGame(observed))return;
+        if(exitPlan.status==ExitStatus::confirmEnd){
+            // A game, updater or change of client invalidates the prompt.
+            // Never act on a replacement client or a stale dialog.
+            if(report.blocked)exitPlan.interrupt();
+            else if(!report.clients.empty()&&!covered(askedClients,report))
+                exitPlan.status=ExitStatus::unverified;
+            else if(!report.clients.empty())return;
+            else exitPlan.status=ExitStatus::helpers;
+        }
         if(gate.consume(q)){finishRequest();return;}
         if(!changing())return;
-        ExitStatus prior=exitPlan.status;
-        if(exitPlan.due(report,GetTickCount64())){
-            // Do not close a working client if either profile cannot be used.
-            CloseResult result=CloseResult::unsafe;
-            GameOpen late=GameOpen::none;
-            if(engine.healthy(c.current)&&engine.healthy(request.id)&&!c.pending)
-                result=clientExit::request(report,launcher(),&late);
-            exitPlan.record(result,GetTickCount64());
-            if(late!=GameOpen::none)pausedForGame(late);
+        if(!closeJob&&exitPlan.due(report,nowMs)){
+            if(safeToClose())closeJob=clientExit::NormalJob::begin(launcher(),report);
+            if(closeJob)jobSince=nowMs;
+            else exitPlan.record(CloseResult::unsafe,nowMs);
         }
-        if(prior!=exitPlan.status)main.refresh();
+        if(exitPlan.status==ExitStatus::fallback&&!covered(askedClients,report))
+            exitPlan.status=report.clients.empty()?ExitStatus::helpers:ExitStatus::unverified;
+        if(prior!=exitPlan.status){main.clear();main.refresh();}
     }
     void waitTick(){
         if(page!=Page::waiting||gamePause.confirming)return;
@@ -487,7 +533,7 @@ struct App {
     }
     void launched(bool switched,bool wasWaiting){
         auto action=afterLaunch(options,switched,c.tray&&trayAdded,wasWaiting,true);
-        request={};exitPlan.begin(false);gamePause={};
+        request={};clearExit();gamePause={};
         if(action==AfterLaunch::quit){
             stopChecks();
             DestroyWindow(main.h);
@@ -499,7 +545,7 @@ struct App {
     }
     void finishRequest(){
         if(gamePause.confirming||gamePause.game!=GameOpen::none)return;
-        KillTimer(main.h,waitTimer);gate.cancel();
+        KillTimer(main.h,waitTimer);gate.cancel();clearExit();
         if(launcher().empty()||!localExecutable(launcher())){
             if(!browseForClient()){cancelRequest();restore();return;}
         }
@@ -600,6 +646,12 @@ struct App {
         if(page==Page::waiting){
             if(id==confirmSwitch){approveSwitch();return;}
             if(gamePause.confirming||gamePause.game!=GameOpen::none)return;
+            if(id==endClient&&changing()&&!askedClients.empty()&&exitPlan.confirmEnding()){
+                main.clear();main.focus=cancelWait;main.refresh();return;
+            }
+            if(id==endClientYes&&changing()&&!askedClients.empty()&&exitPlan.authorizeOnce(GetTickCount64())){
+                endAfterConsent();return;
+            }
             if(id==askOnce&&changing()&&exitPlan.status==ExitStatus::manual){
                 exitPlan.begin(true);main.clear();main.refresh();
             }
@@ -646,7 +698,7 @@ struct App {
             else home();
             return;
         }
-        if(id==trayToggle){
+        if(id==trayToggle&&page==Page::home){
             Catalog next=c;next.tray=!next.tray;
             if(store(next)){
                 ensureTray();
@@ -845,7 +897,7 @@ struct App {
             return 0;
         case WM_DESTROY:
             if(!isFly){
-                closing=true;ready=false;
+                closing=true;ready=false;clearExit();
                 cleanup.attempt();
                 if(trayAdded)Shell_NotifyIconW(NIM_DELETE,&tray);
                 trayAdded=false;

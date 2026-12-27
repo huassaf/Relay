@@ -1,3 +1,7 @@
+// Keep the checks active with optimizing toolchains that define NDEBUG.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "design.h"
 #include <iostream>
 #include <cassert>
@@ -68,7 +72,8 @@ int main(){
             data.search(game==league?L"kaisa":L"kayo");render(0,true);
             data.search(L"missing portrait");render(5,false);
         }
-        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.3.0");s.check(sv);pages++;
+        Audit s(width,640);View sv(s);sv.settings(Catalog{},L"C:\\Riot",0,false,L"v1.3.1");s.check(sv);pages++;
+        for(auto& hit:sv.hits)assert(hit.id!=trayToggle);
         for(int i=0;i<4;i++){
             Account a;a.id=i>1?1u:0u;a.tags.games=i;a.iconId=(i%2)?28169796:65639;
             Audit b(width,View::formH(a.id));View bv(b,save,colorBase);bv.form(a,i==0,i==2,false,L"",tagField);
@@ -93,10 +98,18 @@ int main(){
             assert(yes==int(confirm)&&no==1);++pages;
         }
         for(bool canAsk:{false,true})for(auto reason:{ExitStatus::manual,ExitStatus::preparing,
-                ExitStatus::blocked,ExitStatus::requested,ExitStatus::fallback}){
+                ExitStatus::blocked,ExitStatus::requested,ExitStatus::fallback,ExitStatus::confirmEnd,
+                ExitStatus::ending,ExitStatus::unverified,ExitStatus::denied,ExitStatus::helpers}){
             Audit u(width,399);View uv(u);uv.waiting(Account{},reason,canAsk);u.check(uv);
-            int count=0;for(auto hit:uv.hits)if(hit.id==askOnce)++count;
-            assert(count==int(canAsk&&reason==ExitStatus::manual));++pages;
+            int count=0,ask=0,confirm=0;
+            for(auto hit:uv.hits){
+                if(hit.id==askOnce)++count;
+                if(hit.id==endClient){assert(hit.x>244);++ask;}
+                if(hit.id==endClientYes){assert(hit.x+hit.w<244);++confirm;}
+            }
+            assert(count==int(canAsk&&reason==ExitStatus::manual));
+            assert(ask==int(canAsk&&reason==ExitStatus::fallback));
+            assert(confirm==int(canAsk&&reason==ExitStatus::confirmEnd));++pages;
         }
     }
     std::cout<<pages<<" page layouts and 3,000 custom color combinations passed.\n";

@@ -1,3 +1,7 @@
+// Keep the checks active with optimizing toolchains that define NDEBUG.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <map>
 #include <iostream>
@@ -202,13 +206,26 @@ void switchOptions(){
         assert(!p.due(r,28000)&&p.status==ExitStatus::fallback&&!p.due(r,50000));
     }
     p.begin(true);assert(!p.due(r,0)&&p.due(r,800));p.record(CloseResult::unsafe,800);
-    assert(!p.due(r,1600)&&p.status==ExitStatus::fallback);
+    assert(!p.due(r,1600)&&p.status==ExitStatus::unverified&&!p.confirmEnding());
     p.begin(true);int attempts=0;
     for(Time t=0;t<60000;t+=800)if(p.due(r,t)){++attempts;p.record(CloseResult::noWindow,t);}
-    assert(attempts==6&&p.status==ExitStatus::fallback);
+    assert(attempts==1&&p.status==ExitStatus::fallback&&!p.authorizeOnce(1110));
+    assert(p.confirmEnding()&&!p.confirmEnding());
+    for(Time t=0;t<60000;t+=800)assert(!p.due(r,t)&&p.status==ExitStatus::confirmEnd);
+    p.interrupt();assert(!p.authorizeOnce(15000));
+    assert(!p.due(r,15800)&&!p.confirmEnding()&&!p.due(r,16600));
+    assert(p.confirmEnding()&&p.authorizeOnce(17000)&&!p.authorizeOnce(17100));
+    assert(!p.due(r,18000)&&p.status==ExitStatus::ending);
+    assert(!p.due(r,24000)&&p.status==ExitStatus::denied&&!p.confirmEnding());
+    Stamps known={{1,101},{2,102}};
+    assert(covered(known,r)&&includes(known,{1,101})&&!includes(known,{1,103}));
+    assert(!includes({{0,10}},{0,10})&&!includes({{1,0}},{1,0}));
+    auto altered=r;altered.add(L"RiotClientUx.exe",88);assert(!covered(known,altered));
+    auto updater=r;updater.add(L"RiotClientUpdate.exe",17);assert(!covered(known,updater));
+    assert(!covered({},r));
     p.begin(true);RunningRiot helper;helper.add(L"RiotClientUxRender.exe",20);
     for(Time t=0;t<60000;t+=800)assert(!p.due(helper,t));
-    assert(p.status==ExitStatus::fallback);
+    assert(p.status==ExitStatus::helpers&&!p.confirmEnding());
     p.begin(true);assert(!p.due(r,0));p.begin(false);
     assert(!p.due(r,800)&&!p.attempted&&p.status==ExitStatus::manual);
     std::cout<<"Switch preferences, shutdown guards, cancellation, refusal and timeout passed.\n";

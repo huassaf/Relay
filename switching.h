@@ -93,8 +93,27 @@ struct RunningRiot {
     }
     bool canRequest()const{return busy&&!blocked&&!clients.empty();}
 };
-enum class ExitStatus { manual,preparing,blocked,requested,fallback };
-enum class CloseResult { sent,noWindow,blocked,unsafe };
+// A PID alone may be recycled. A later manual action must refer to the
+// very same processes as the ordinary shutdown attempt.
+struct ClientStamp {
+    Id pid=0;
+    Time born=0;
+    bool operator==(const ClientStamp& b)const{return pid==b.pid&&born==b.born;}
+};
+using Stamps=std::vector<ClientStamp>;
+inline bool includes(const Stamps& known,const ClientStamp& next){
+    return next.pid&&next.born&&std::find(known.begin(),known.end(),next)!=known.end();
+}
+inline bool covered(const Stamps& known,const RunningRiot& r){
+    if(!r.canRequest())return false;
+    for(Id pid:r.clients)
+        if(!pid||std::none_of(known.begin(),known.end(),[&](const ClientStamp& s){return s.pid==pid&&s.born;}))
+            return false;
+    return true;
+}
+
+enum class ExitStatus { manual,preparing,blocked,requested,fallback,confirmEnd,ending,unverified,denied,helpers };
+enum class CloseResult { pending,sent,noWindow,blocked,unsafe };
 struct ExitPlan {
     ExitStatus status=ExitStatus::manual;
     unsigned ready=0,probes=0;
@@ -104,31 +123,52 @@ struct ExitPlan {
         *this={};
         if(automatic)status=ExitStatus::preparing;
     }
-    // No polling outside the existing wait timer. Send at most one WM_CLOSE
-    // for a switch, even if the client refuses, hangs or immediately restarts.
+    // Ordinary requests and confirmed process termination are separate.
+    // A timer never authorizes termination. Two quiet scans are required
+    // before asking for a graceful exit, even after a game pause.
     bool due(const RunningRiot& r,Time ms){
-        if(status==ExitStatus::manual||status==ExitStatus::fallback)return false;
-        if(attempted){
-            if(ms-sentAt>=5600)status=ExitStatus::fallback;
+        if(status==ExitStatus::manual||status==ExitStatus::unverified||
+           status==ExitStatus::denied||status==ExitStatus::confirmEnd)return false;
+        if(!r.busy){ready=0;return false;}
+        if(status==ExitStatus::ending){
+            if(ms-sentAt>=6000)status=ExitStatus::denied;
             return false;
         }
-        if(!r.busy){ready=0;return false;}
         if(r.blocked){ready=0;status=ExitStatus::blocked;return false;}
-        status=ExitStatus::preparing;
         if(r.clients.empty()){
             ready=0;
-            if(++probes>=6)status=ExitStatus::fallback;
+            if(++probes>=6||status==ExitStatus::fallback)status=ExitStatus::helpers;
             return false;
         }
+        probes=0;
+        if(attempted){
+            if(status==ExitStatus::fallback||++ready<2)return false;
+            status=ms-sentAt>=5600?ExitStatus::fallback:ExitStatus::requested;
+            return false;
+        }
+        status=ExitStatus::preparing;
         return ++ready>=2;
     }
-    void record(CloseResult r,Time ms){
-        if(attempted||status==ExitStatus::manual||status==ExitStatus::fallback)return;
-        if(r==CloseResult::blocked){ready=0;status=ExitStatus::blocked;return;}
-        if(r==CloseResult::noWindow&&++probes<6)return;
-        if(r==CloseResult::sent){attempted=true;sentAt=ms;status=ExitStatus::requested;}
-        else status=ExitStatus::fallback;
+    void record(CloseResult result,Time ms){
+        if(attempted||status==ExitStatus::manual||result==CloseResult::pending)return;
+        if(result==CloseResult::blocked){ready=0;status=ExitStatus::blocked;return;}
+        if(result==CloseResult::unsafe){status=ExitStatus::unverified;return;}
+        // Even if the OS could not find a window, the verified process
+        // identities are retained. The user may choose the explicit fallback.
+        attempted=true;sentAt=ms;
+        status=result==CloseResult::sent?ExitStatus::requested:ExitStatus::fallback;
+    }
+    bool confirmEnding(){
+        if(status!=ExitStatus::fallback||!attempted)return false;
+        status=ExitStatus::confirmEnd;return true;
+    }
+    bool authorizeOnce(Time ms){
+        if(status!=ExitStatus::confirmEnd||!attempted)return false;
+        status=ExitStatus::ending;sentAt=ms;return true;
+    }
+    void interrupt(){
+        ready=0;
+        if(status==ExitStatus::confirmEnd||status==ExitStatus::fallback)status=ExitStatus::blocked;
     }
 };
 }
-

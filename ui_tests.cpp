@@ -25,6 +25,8 @@ int main(){
         a.act(a.main,prefs);render(a);TEST(a.page==Page::settings);
         TEST(a.main.at(a.main.px(260),a.main.px(500))==updateNow);
         TEST(!a.options.autoClose&&!a.options.quitAfter);
+        TEST(a.main.at(a.main.px(458),a.main.px(370))==switchOptions);
+        for(const auto& h:a.main.hits)TEST(h.id!=trayToggle);
         TEST(a.main.at(a.main.px(130),a.main.px(370))==switchOptions);
         a.act(a.main,switchOptions);render(a);
         TEST(a.page==Page::switching);
@@ -157,6 +159,54 @@ int main(){
             TEST(a.page==Page::home&&a.c.current==2&&!a.gate.waiting&&!a.request.id);
         }
         puts("POST_GAME_APPROVAL_OK");fflush(stdout);
+        // An inert report from a disposable client. No process action
+        // is possible here. Every affirmative path is interrupted.
+        a.options.autoClose=true;
+        RunningRiot active;active.add(L"RiotClientServices.exe",1234);
+        auto refused=[&](){
+            a.request=*a.c.get(1);a.waitForExit();
+            a.exitPlan.ready=2;
+            a.closeJob=std::make_shared<clientExit::NormalJob>();
+            a.closeJob->stamps={{1234,30000}};
+            a.closeJob->result=CloseResult::sent;
+            a.waitObservation(Result::busy,active);
+            a.exitPlan.sentAt=GetTickCount64()-6500;
+            a.waitObservation(Result::busy,active);
+            render(a);
+        };
+        refused();
+        TEST(a.exitPlan.status==ExitStatus::fallback&&a.main.at(a.main.px(340),a.main.px(353))==endClient);
+        a.act(a.main,endClientYes);TEST(a.exitPlan.status==ExitStatus::fallback);
+        a.act(a.main,endClient);render(a);
+        TEST(a.exitPlan.status==ExitStatus::confirmEnd&&a.main.focus==cancelWait);
+        TEST(a.main.at(a.main.px(340),a.main.px(353))==cancelWait);
+        TEST(a.main.at(a.main.px(132),a.main.px(353))==endClientYes);
+        for(int j=0;j<20;j++)a.waitObservation(Result::busy,active);
+        TEST(a.exitPlan.status==ExitStatus::confirmEnd&&a.c.current==2);
+        a.keys(a.main,VK_RETURN,noAction);
+        TEST(a.page==Page::home&&a.askedClients.empty()&&!a.closeJob&&a.c.current==2);
+        render(a);bool hasTray=false;for(auto& h:a.main.hits)hasTray|=h.id==trayToggle;
+        TEST(hasTray);
+        refused();a.act(a.main,endClient);render(a);
+        auto racing=active;racing.add(L"VALORANT-Win64-Shipping.exe",567);
+        a.waitObservation(Result::busy,racing);
+        a.act(a.main,endClientYes);
+        TEST(a.gamePause.game==GameOpen::val&&a.exitPlan.status==ExitStatus::blocked);
+        a.waitObservation(Result::busy,active);a.waitObservation(Result::busy,active);render(a);
+        TEST(a.gamePause.confirming&&a.main.focus==cancelWait);
+        a.act(a.main,endClientYes);TEST(a.gamePause.confirming);
+        a.act(a.main,cancelWait);
+        refused();a.act(a.main,endClient);render(a);
+        RunningRiot other;other.add(L"RiotClientServices.exe",999);
+        a.waitObservation(Result::busy,other);a.act(a.main,endClientYes);
+        TEST(a.exitPlan.status==ExitStatus::unverified);
+        a.act(a.main,cancelWait);
+        a.request=*a.c.get(1);a.waitForExit();
+        auto pending=std::make_shared<clientExit::NormalJob>();
+        a.closeJob=pending;a.jobSince=GetTickCount64();
+        a.act(a.main,cancelWait);
+        TEST(pending->canceled&&a.page==Page::home&&a.c.current==2);
+        puts("END_CONFIRMATION_OK");fflush(stdout);
         a.popup();UpdateWindow(a.fly.h);TEST(a.fly.at(a.fly.px(40),a.fly.px(80))==pickBase);
         a.act(a.fly,openApp);TEST(IsWindowVisible(a.main.h));
         Catalog saved;TEST(a.disk.read(saved)&&saved.theme==2&&saved.current==2&&saved.get(2)->verified);

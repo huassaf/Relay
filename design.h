@@ -33,7 +33,7 @@ enum Action{
     runCheck,detectToggle,markMfa,clearMark,customColor,selfTest,updateNow,updateFile,
     tagField,filterTags,switchOptions,
     themeBase=30,swatchBase=35,colorBase=50,regionBase=75,gameBase=82,chooseIcon=84,championTab,agentTab,searchField,clearSearch,
-    manualMode=90,automaticMode,stayMode,quitMode,askOnce,confirmSwitch,
+    manualMode=90,automaticMode,stayMode,quitMode,askOnce,confirmSwitch,endClient,endClientYes,
     pickBase=100,editBase=200,tileBase=300
 };
 struct View{
@@ -272,8 +272,8 @@ struct View{
         rule(285);g.label(24,314,310,L"Check for sign-in prompts",15,true,hi);
         toggle(detectToggle,447,314,c.detect);
         g.label(24,338,464,L"Briefly check Riot’s visible window after each launch.",13,false,sub);
-        btn(switchOptions,24,352,210,37,L"Switching options");
-        g.label(301,371,143,L"Close to tray",15,true,hi);toggle(trayToggle,447,371,c.tray);
+        btn(switchOptions,24,352,462,37,L"Switching options");
+        icon(next,460,370,sub);
         rule(399);g.label(24,425,310,L"Riot Client location",15,true,hi);
         g.label(24,449,338,path.empty()?L"Choose RiotClientServices.exe":path,13,false,sub);
         btn(browse,380,414,106,37,L"Browse");rule(475);
@@ -299,11 +299,11 @@ struct View{
         g.label(24,139,460,L"Before switching accounts",16,true,hi);
         choice(manualMode,160,L"Wait for me",L"Exit Riot yourself when you’re ready.",!p.autoClose);
         choice(automaticMode,237,L"Ask Riot to exit",L"After a game closes, confirm before Relay acts.",p.autoClose);
-        g.label(24,327,464,L"In Riot, set Close Window to Exit application if available.",13,false,sub);
+        g.label(24,327,464,L"If Riot stays open, you can confirm a manual stop.",13,false,sub);
         rule(351);
         g.label(24,379,460,L"After a successful switch",16,true,hi);
         choice(stayMode,400,tray?L"Stay in tray":L"Keep Relay open",
-               tray?L"Keep quick switching and release cached icons.":L"Turn on Close to tray in Settings for quick switching.",!p.quitAfter);
+               tray?L"Keep quick switching and release cached icons.":L"Enable Close to tray on the accounts screen to hide.",!p.quitAfter);
         choice(quitMode,477,L"Quit Relay",L"Exit completely. No tray icon or sign-in checks.",p.quitAfter);
         g.label(24,577,300,L"Applies to saved accounts only.",13,false,sub);
         btn(back,364,559,122,36,L"Done",true);
@@ -446,22 +446,56 @@ struct View{
             bottom=L"Your game will stay open.";
         }else if(status==ExitStatus::blocked){
             title=L"Waiting for a game or update";
-            top=L"Finish your game and close the game lobby.";
+            top=L"A game or an update may still be active.";
             bottom=L"Relay will wait before asking Riot to exit.";
         }else if(status==ExitStatus::requested){
             title=L"Asked Riot to exit";
-            top=L"Confirm any exit prompt in the Riot Client.";
+            top=L"Waiting for Riot to finish closing, even in the tray.";
             bottom=L"Cancel stops the switch. Riot may still close.";
         }else if(status==ExitStatus::fallback){
             title=L"Riot is still running";
-            top=L"Right-click the Riot Client tray icon and choose Exit.";
-            bottom=L"Next time, set Close Window to Exit application in Riot.";
+            top=L"Right-click Riot’s tray icon and choose Exit.";
+            bottom=L"Or choose End Riot Client to review a forced stop.";
+        }else if(status==ExitStatus::confirmEnd){
+            title=L"End Riot Client?";
+            top=L"This will force the Riot Client to stop.";
+            bottom=L"Downloads may stop and unsaved changes may be lost.";
+        }else if(status==ExitStatus::ending){
+            title=L"Waiting for Riot to stop";
+            top=L"Windows is closing the verified client processes.";
+            bottom=L"Your profile stays in place until they exit.";
+        }else if(status==ExitStatus::unverified){
+            title=L"Couldn’t verify the client";
+            top=L"Riot changed or Windows couldn’t verify it.";
+            bottom=L"Right-click Riot’s tray icon and choose Exit.";
+        }else if(status==ExitStatus::denied){
+            title=L"Windows couldn’t stop Riot";
+            top=L"Relay won’t try to end it again on its own.";
+            bottom=L"Right-click Riot’s tray icon and choose Exit.";
+        }else if(status==ExitStatus::helpers){
+            title=L"Waiting for Riot to finish";
+            top=L"A Riot background process is still running.";
+            bottom=L"If Riot’s tray icon is visible, choose Exit.";
         }
         g.label(24,170,462,title,23,true,hi,true);
         g.label(24,204,462,dest.name+L"   /   "+regions[dest.region],16,true,mint,true);
         g.label(24,249,462,top,14,false,sub,true);
-        g.label(24,270,462,bottom,14,false,sub,true);
+        bool confirm=canAsk&&status==ExitStatus::confirmEnd;
+        g.label(24,270,462,bottom,14,confirm,confirm?warning:sub,true);
+        if(confirm){
+            g.label(24,302,462,L"Relay will check for games again first.",14,false,hi,true);
+            // The second action is on the opposite side, so a double-click
+            // on the first prompt cannot confirm an abrupt termination.
+            btn(endClientYes,65,335,172,38,L"Yes, end client");
+            btn(cancelWait,247,335,198,38,L"Cancel switch",true);
+            return;
+        }
         g.label(24,302,462,L"Relay will switch and reopen the client for you.",14,false,hi,true);
+        if(canAsk&&status==ExitStatus::fallback){
+            btn(cancelWait,65,335,172,38,L"Cancel switch");
+            btn(endClient,247,335,198,38,L"End Riot Client…");
+            return;
+        }
         bool offer=canAsk&&status==ExitStatus::manual;
         btn(cancelWait,offer?65:169,335,172,38,L"Cancel switch");
         if(offer)btn(askOnce,247,335,198,38,L"Ask Riot to exit",true);
