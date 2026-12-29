@@ -16,12 +16,6 @@ static LRESULT CALLBACK hold(HWND h,UINT msg,WPARAM w,LPARAM l){
     if(msg==WM_CLOSE){++received;return 0;} // Pretend to minimize or refuse a close.
     return DefWindowProcW(h,msg,w,l);
 }
-struct FakeManager {
-    bool available=true;
-    unsigned calls=0,setups=0;
-    bool setup(const Stamps& s){++setups;return available&&!s.empty();}
-    void ask(){++calls;}
-};
 struct FakeEntry{
     Handle process;
     ClientStamp stamp;
@@ -96,49 +90,16 @@ int main(int argc,char** argv){
     }
     TEST(received==1&&plan.status==ExitStatus::fallback&&IsWindow(h));
     puts("ONE_CLOSE_REQUEST_OK");fflush(stdout);
-    // An open window and a tray-only process take the same no-force path.
-    FakeManager api;
-    for(int i=0;i<2;i++){
-        NormalJob job;job.snapshot=snapshot;
-        FakeGroup group;
-        job.send(group,api,clean);pump();
-        TEST(job.result==CloseResult::sent&&api.calls==unsigned(i+1)&&received==1);
-        if(!i)DestroyWindow(h);
-    }
-    NormalJob lostWindow;lostWindow.snapshot=snapshot;
-    FakeGroup noWindow;api.available=false;
-    lostWindow.send(noWindow,api,clean);
-    TEST(lostWindow.result==CloseResult::noWindow&&api.calls==2);
-    api.available=true;
-    NormalJob game;game.snapshot=snapshot;
-    FakeGroup busy;
-    game.send(busy,api,race);
-    TEST(game.result==CloseResult::blocked&&game.late==GameOpen::val&&api.calls==2);
-    NormalJob stale;stale.snapshot=snapshot;stale.canceled=true;
-    FakeGroup canceled;
-    stale.send(canceled,api,clean);
-    TEST(stale.result==CloseResult::blocked&&api.calls==2);
-    NormalJob untrusted;untrusted.snapshot=snapshot;
-    FakeGroup unknown;unknown.valid=false;
-    untrusted.send(unknown,api,clean);TEST(untrusted.result==CloseResult::unsafe&&api.calls==2);
-    puts("BACKGROUND_AND_VISIBLE_OK");fflush(stdout);
-
+    DestroyWindow(h);
+    TEST(invoke()==CloseResult::noWindow);pump();TEST(received==1);
+    TEST(!installedClient(base+L"vgc.exe",launcher));
+    TEST(!installedClient(base+L"UX\\vgtray.exe",launcher));
+    TEST(!installedClient(base+L"Riot Vanguard.exe",launcher));
+    for(auto n:{L"vgtray.exe",L"vgc.exe",L"vgk.exe",L"vgk.sys",L"Riot Vanguard.exe",L"VGC.EXE"})
+        snapshot.add(n,pid+20);
+    TEST(snapshot.clients.size()==1&&snapshot.clients[0]==pid&&!snapshot.blocked);
+    puts("VANGUARD_EXCLUDED_OK");fflush(stdout);
     Stamps stamps={{pid,Time(pid)+1},{453,0x7ee078453fe803a1ULL}};
-    RM_PROCESS_INFO rows[2]{};
-    for(int n=0;n<2;n++){
-        rows[n].Process=uniqueProcess(stamps[n]);rows[n].TSSessionId=9;
-        rows[n].ApplicationType=n?RmMainWindow:RmOtherWindow;
-    }
-    TEST(exactList(stamps,rows,2,9)&&!exactList(stamps,rows,2,10)&&!exactList(stamps,rows,1,9));
-    rows[0].Process.ProcessStartTime.dwLowDateTime^=1;
-    TEST(!exactList(stamps,rows,2,9));
-    rows[0].Process=rows[1].Process;TEST(!exactList(stamps,rows,2,9));
-    rows[0].Process=uniqueProcess(stamps[0]);rows[0].ApplicationType=RmService;
-    TEST(!exactList(stamps,rows,2,9));
-    rows[0].ApplicationType=RmMainWindow;rows[0].strServiceShortName[0]='A';
-    TEST(!exactList(stamps,rows,2,9));
-    puts("EXACT_RESTART_LIST_OK");fflush(stdout);
-
     unsigned ends=0;
     auto countEnd=[&](HANDLE){++ends;return true;};
     FakeGroup before,after,bad,replaced,permission,interrupted;
@@ -173,6 +134,8 @@ int main(int argc,char** argv){
     CloseHandle(info.hThread);
     FakeGroup disposable;disposable.child=info.hProcess;
     RunningRiot dummy;dummy.add(L"RiotClientServices.exe",info.dwProcessId);
+    dummy.add(L"vgc.exe",pid);dummy.add(L"vgtray.exe",pid);
+    TEST(dummy.clients.size()==1&&!dummy.has(pid));
     auto preview=[&](RunningRiot* out){*out=dummy;return Result::busy;};
     TEST(WaitForSingleObject(info.hProcess,200)==WAIT_TIMEOUT);
     auto stop=[&](HANDLE handle){

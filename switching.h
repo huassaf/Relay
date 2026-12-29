@@ -33,6 +33,10 @@ inline AfterLaunch afterLaunch(const SwitchPrefs& pref,bool isSwitch,bool tray,b
 // Only a client process from this short allowlist can own a close target.
 enum class RiotRole { unrelated,client,helper,blocker };
 inline RiotRole roleOf(const W& name){
+    // Vanguard is independent of the switch. Never include its components
+    // in the waiting set or in the list of eligible processes.
+    for(auto s:{L"vgc.exe",L"vgtray.exe",L"vgk.exe",L"vgk.sys",L"Riot Vanguard.exe"})
+        if(sameName(name,s))return RiotRole::unrelated;
     if(!riotProcess(name))return RiotRole::unrelated;
     for(auto s:{L"RiotClientServices.exe",L"RiotClientUx.exe",L"Riot Client.exe"})
         if(sameName(s,name))return RiotRole::client;
@@ -94,7 +98,7 @@ struct RunningRiot {
     bool canRequest()const{return busy&&!blocked&&!clients.empty();}
 };
 // A PID alone may be recycled. A later manual action must refer to the
-// very same processes as the ordinary shutdown attempt.
+// very same processes verified for the switch screen.
 struct ClientStamp {
     Id pid=0;
     Time born=0;
@@ -112,63 +116,82 @@ inline bool covered(const Stamps& known,const RunningRiot& r){
     return true;
 }
 
-enum class ExitStatus { manual,preparing,blocked,requested,fallback,confirmEnd,ending,unverified,denied,helpers };
-enum class CloseResult { pending,sent,noWindow,blocked,unsafe };
+enum class ExitStatus { manual,preparing,blocked,requested,fallback,ending,unverified,denied,helpers,settling };
+enum class CloseResult { sent,noWindow,blocked,unsafe };
 struct ExitPlan {
     ExitStatus status=ExitStatus::manual;
-    unsigned ready=0,probes=0;
+    bool automatic=false,attempted=false,forced=false;
+    unsigned ready=0;
     Time sentAt=0;
-    bool attempted=false;
-    void begin(bool automatic){
-        *this={};
-        if(automatic)status=ExitStatus::preparing;
+    void begin(bool automaticRequest){
+        *this={};automatic=automaticRequest;
+        status=automatic?ExitStatus::preparing:ExitStatus::manual;
     }
-    // Ordinary requests and confirmed process termination are separate.
-    // A timer never authorizes termination. Two quiet scans are required
-    // before asking for a graceful exit, even after a game pause.
+    bool available()const{
+        return !forced&&(status==ExitStatus::manual||status==ExitStatus::preparing||
+            status==ExitStatus::requested||status==ExitStatus::fallback);
+    }
+    // The first and only explicit Force end client click is the consent.
+    // Neither a timer nor selecting an account can take this path.
+    bool authorizeOnce(Time ms){
+        if(!available())return false;
+        forced=true;sentAt=ms;status=ExitStatus::ending;return true;
+    }
+    void interrupt(){
+        // A new game invalidates every prior action, including a force
+        // click that was blocked by the final process check.
+        begin(automatic);
+    }
     bool due(const RunningRiot& r,Time ms){
-        if(status==ExitStatus::manual||status==ExitStatus::unverified||
-           status==ExitStatus::denied||status==ExitStatus::confirmEnd)return false;
-        if(!r.busy){ready=0;return false;}
-        if(status==ExitStatus::ending){
-            if(ms-sentAt>=6000)status=ExitStatus::denied;
-            return false;
+        if(!r.busy){ready=0;status=ExitStatus::settling;return false;}
+        if(r.blocked){status=ExitStatus::blocked;ready=0;return false;}
+        if(r.clients.empty()){status=ExitStatus::helpers;ready=0;return false;}
+        if(status==ExitStatus::unverified||status==ExitStatus::denied)return false;
+        if(forced){
+            status=ms-sentAt>=6000?ExitStatus::denied:ExitStatus::ending;return false;
         }
-        if(r.blocked){ready=0;status=ExitStatus::blocked;return false;}
-        if(r.clients.empty()){
-            ready=0;
-            if(++probes>=6||status==ExitStatus::fallback)status=ExitStatus::helpers;
-            return false;
-        }
-        probes=0;
         if(attempted){
-            if(status==ExitStatus::fallback||++ready<2)return false;
-            status=ms-sentAt>=5600?ExitStatus::fallback:ExitStatus::requested;
+            if(status!=ExitStatus::requested||ms-sentAt>=3000)status=ExitStatus::fallback;
             return false;
         }
-        status=ExitStatus::preparing;
-        return ++ready>=2;
+        status=automatic?ExitStatus::preparing:ExitStatus::manual;
+        return automatic&&++ready>=2;
     }
     void record(CloseResult result,Time ms){
-        if(attempted||status==ExitStatus::manual||result==CloseResult::pending)return;
+        if(attempted||forced||!automatic)return;
         if(result==CloseResult::blocked){ready=0;status=ExitStatus::blocked;return;}
-        if(result==CloseResult::unsafe){status=ExitStatus::unverified;return;}
-        // Even if the OS could not find a window, the verified process
-        // identities are retained. The user may choose the explicit fallback.
         attempted=true;sentAt=ms;
         status=result==CloseResult::sent?ExitStatus::requested:ExitStatus::fallback;
     }
-    bool confirmEnding(){
-        if(status!=ExitStatus::fallback||!attempted)return false;
-        status=ExitStatus::confirmEnd;return true;
+};
+
+// A stopped service can be expected with Vanguard Pre-Check. Never use a
+// missing tray icon or a stopped service as proof of a failed login.
+enum class VgState { unknown,missing,stopped,changing,running };
+struct VgSnapshot {
+    VgState service=VgState::unknown,driver=VgState::unknown;
+    bool transitioning()const{return service==VgState::changing||driver==VgState::changing;}
+    bool droppedFrom(const VgSnapshot& prev)const{
+        return (prev.service==VgState::running&&service==VgState::stopped)||
+               (prev.driver==VgState::running&&driver==VgState::stopped);
     }
-    bool authorizeOnce(Time ms){
-        if(status!=ExitStatus::confirmEnd||!attempted)return false;
-        status=ExitStatus::ending;sentAt=ms;return true;
-    }
-    void interrupt(){
-        ready=0;
-        if(status==ExitStatus::confirmEnd||status==ExitStatus::fallback)status=ExitStatus::blocked;
+};
+enum class Relaunch { wait,ready,timeout };
+struct RelaunchGate {
+    Time first=0,lastChange=0;
+    unsigned samples=0;
+    VgSnapshot last{};
+    void reset(){*this={};}
+    // Only called after all Riot Client processes have exited. A client
+    // reappearing, a game or an incomplete process scan resets the gate.
+    Relaunch observe(Time now,bool forced,VgSnapshot before,VgSnapshot current){
+        if(!samples)first=now;
+        if(!samples||last.service!=current.service||last.driver!=current.driver)lastChange=now;
+        last=current;++samples;
+        if(current.transitioning()||now-lastChange<1000||samples<3)
+            return now-first>=15000?Relaunch::timeout:Relaunch::wait;
+        Time delay=current.droppedFrom(before)?4000:forced?2500:1500;
+        return now-first>=delay?Relaunch::ready:Relaunch::wait;
     }
 };
 }

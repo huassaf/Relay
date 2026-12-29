@@ -1,4 +1,4 @@
-RELAY 1.3.1   |   Windows 10/11 x64
+RELAY 1.3.2   |   Windows 10/11 x64
 
 GET STARTED
 1. Extract the ZIP to a folder you can write to, such as Documents\Relay.
@@ -45,24 +45,35 @@ GAMES AND CUSTOM TAGS
 
 SWITCHING OPTIONS
 - Choose Settings > Switching options. Wait for me is the default.
-  Choose Ask Riot to exit for automatic close requests on saved switches.
-  Relay asks Windows to close Riot even if it is only in the tray.
-  If Riot stays open, right-click Riot's tray icon and choose Exit.
-  Relay can also offer End Riot Client for a verified client. This opens
-  a warning. Yes, end client forces it to stop and may interrupt downloads
-  or lose unsaved changes. Cancel switch is selected by default.
-  Relay checks again for games and waits for the client to finish exiting.
+  Ask Riot to exit tries a normal window close once. This may minimize
+  Riot. For a clean exit, use Exit in Riot's tray menu.
+  Cancel switch leaves the current profile in place. Force end client
+  immediately stops the verified Riot Client without another prompt.
+  This can interrupt downloads or lose unsaved changes.
+  Force end client is disabled during games, lobbies and detected updates.
 - Pick Stay in tray for quick switching or Quit Relay to exit after a switch.
   Quit Relay removes the tray icon and skips automatic sign-in checks.
   With Close to tray off, Keep Relay open leaves the main window available.
 - These choices apply to switches between existing profiles. You can check
   Relay.exe in Task Manager > Details for its individual memory use.
 
+VAN 59 IN LEAGUE
+- Choose Settings > Switching options > Restart Riot. Use Exit on Riot's
+  tray icon if needed. Relay will reopen Riot with the same profile.
+  Launch League again and try Practice Tool.
+- Settings > Check setup shows current vgc and vgk status and, if available,
+  the states before client exit and relaunch. This history ends on quit.
+  With Pre-Check enabled, Vanguard can stop between games. Relay only
+  reads the Windows status. This cannot test the connection to Riot.
+- If the problem persists, follow Riot's VAN 59 guide at
+  https://support.riotgames.com/en-us/riot/performance/error-van-59/
+
 EVERYDAY USE
 - Choose Switch or click the Relay tray icon and pick an account.
   If a game or League lobby is open, finish playing and close it. Relay
-  will show the destination and ask "Still want to switch?" Choose Yes,
-  switch to continue or Cancel to keep your profile. There is no timeout.
+  will ask if you still want to switch. If the client is open, Force end
+  client confirms the switch and stops Riot. Otherwise choose Yes, switch.
+  Cancel switch keeps the current profile. There is no countdown.
   A close request already sent to Riot cannot be recalled.
 - Selected refers to a local folder. Only Riot can confirm the account.
   The region is a label. It does not transfer an account between servers.
@@ -90,8 +101,8 @@ and the RelaySwitcher folder in Local AppData. They may contain remembered
 sign-ins and should stay private. Never upload either folder for support.
 See the recovery guide at https://github.com/huassaf/Relay#recovery
 
-SHA-256 for the original Relay.exe version 1.3.1
-5272351ec08ddc3a636cec2ea96ba82589615de58d8aa5fc9031d321d5fc6ca1
+SHA-256 for the original Relay.exe version 1.3.2
+5bcc9531174e7b28ca022feb0e2cd6dc0779b6524133c0454062e6dbe02add6d
 To compare in PowerShell from the extracted folder, run
 Get-FileHash .\Relay.exe -Algorithm SHA256
 

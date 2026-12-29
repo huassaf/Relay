@@ -1,43 +1,49 @@
 # Relay for Windows
 
-[Download Relay 1.3.1 for Windows x64](https://github.com/huassaf/Relay/raw/refs/heads/main/downloads/Relay-Windows-x64.zip) · [Quick start](Start-Here.txt) · [Recovery](#recovery) · [Updates](#updates)
+[Download Relay 1.3.2 for Windows x64](https://github.com/huassaf/Relay/raw/refs/heads/main/downloads/Relay-Windows-x64.zip) · [Quick start](Start-Here.txt) · [Recovery](#recovery) · [Updates](#updates)
 
-Relay keeps separate local Riot Client profiles for one Windows user. Give each a nickname, region label, account icon and optional game and custom tags. Pick a profile in the main window or the tray. Relay can ask the Riot Client to exit when you switch accounts. It waits for games to close and asks you to confirm a queued switch before continuing. Only a separate confirmation lets Relay force the verified Riot Client to stop. Relay leaves games and Vanguard alone.
+Relay keeps separate local Riot Client profiles for one Windows user. Give each a nickname, region label, account icon and optional game and custom tags. Pick a profile in the main window or the tray. Relay can ask the Riot Client to exit when you switch accounts. It waits for games to close and asks you to confirm a queued switch before continuing. A single explicit click on **Force end client** ends the verified client immediately. Relay leaves games and Vanguard alone.
 
 <img src="docs/Accounts.png" alt="The account list with a selected NA profile and a 2FA alert on an EU profile" width="408"> <img src="docs/Tray.png" alt="Quick switch tray menu" width="219">
 
 These screens use sample names. They were rendered by the app's drawing code under Windows emulation. Fonts can differ on Windows.
 
-## New in 1.3.1
+## New in 1.3.2
 
 Choose **Settings → Check for updates**. Your saved profiles, icons and tags carry over unchanged.
 
-### Before switching
+### Switching while Riot is open
 
-In **Settings → Switching options** choose how Relay handles an open Riot Client.
+The two actions are **Cancel switch** and **Force end client**. **Force end client** stops the verified client in one click, even if the window is hidden. There is no second prompt. This can interrupt downloads or lose unsaved changes. To close normally, use **Exit** from Riot’s tray menu. Avoid signing out if you want the session remembered.
 
-- **Wait for me** is the default. Exit Riot from its tray menu, or use **Ask Riot to exit** on the waiting screen for just this switch.
-- **Ask Riot to exit** now asks Windows to close the verified Riot Client processes. This covers a visible window and a client running only in the system tray. Windows or Riot can decline. Relay waits until the client and its helpers exit before moving a profile.
-- **If Riot stays open**, you can still right-click its tray icon and choose **Exit**. Avoid **Sign Out** to keep a remembered session. If Relay can verify the client, it also offers **End Riot Client…**. This opens a separate warning. **Yes, end client** forces the verified client to stop and can interrupt downloads or lose unsaved changes. **Cancel switch** is selected by default. Relay never escalates automatically.
+- **Wait for me** keeps the client running until you take action.
+- **Ask Riot to exit** optionally sends one normal close request to a verified client window. Some clients minimize instead. Both settings show the same two buttons immediately. A timer never forces a stop.
+- If League, the League lobby, VALORANT or another supported game is open, Relay disables the force button. Close the game and its lobby yourself. Relay waits for confirmation. If the verified client is still there, **Force end client** also confirms the switch. If Riot exited too, choose **Yes, switch**. Relay checks again before acting.
 
-<img src="docs/ClientStillOpen.png" alt="Riot stays open after a normal request" width="408"> <img src="docs/ConfirmEnd.png" alt="Separate confirmation to end the Riot Client" width="408">
+<img src="docs/ClientStillOpen.png" alt="Two choices while Riot is open" width="408"> <img src="docs/Waiting.png" alt="Force end client disabled while the League lobby is open" width="408">
 
-If Relay detects League, its lobby, VALORANT or another supported game during a switch, finish playing and close the game and lobby. After two checks without a game, **Still want to switch?** shows the destination nickname and region. It waits indefinitely for **Yes, switch** or **Cancel**. No client close request or profile change proceeds while this question is open, even if Riot has also exited. Relay checks again after approval. Starting another game can trigger another wait and confirmation. A switch without a game skips the post-game question. Ending the client by force always requires its own confirmation.
+### League and VAN 59
 
-<img src="docs/Waiting.png" alt="Relay waits for VALORANT to close" width="408"> <img src="docs/Confirmation.png" alt="Confirm the EUW destination or cancel without a switch" width="408">
+If League reports VAN 59, open **Settings → Switching options → Restart Riot**. This restarts the client for the current account without moving profile folders. Prefer **Exit** in Riot’s tray menu for a clean restart. If the client stays open you can choose **Force end client**. Then launch League and test in Practice Tool.
+
+Relay waits for the old client and its helpers to leave, then checks that the Vanguard service and driver have stopped changing state. A switch normally waits 1.5 seconds from the first clear scan, or 2.5 seconds after an explicit forced stop. If a running component stopped, Relay gives it at least four seconds. A transition that lasts 15 seconds cancels the switch with the original profile in place. These intervals are Relay safeguards. They cannot verify communication between Vanguard and Riot.
+
+**Settings → Check setup** shows the current Windows status of vgc and vgk and, if available, snapshots before exit and before relaunch. The history stays in memory only until Relay quits. With [Vanguard Pre-Check](https://support.riotgames.com/en-us/riot/performance/vanguard-pre-check), a stopped component between games can be normal. Unknown means Windows could not report a state. Relay never starts, stops, reconfigures or removes Vanguard.
+
+Riot’s [VAN 59 guidance](https://support.riotgames.com/en-us/riot/performance/error-van-59/) covers startup and client communication problems. The code alone does not show which component failed. If restarting the client fails, follow Riot’s Vanguard reinstall and restart instructions before considering game reinstallation.
+
+<img src="docs/Confirmation.png" alt="Post-game confirmation" width="408"> <img src="docs/Restart.png" alt="Restart Riot on the same account" width="408">
 
 ### After switching
 
 - **Stay in tray** keeps quick switching available, releases cached portraits when hidden and allows optional sign-in checks. If **Close to tray** is disabled, this becomes **Keep Relay open**.
 - **Quit Relay** exits the switcher once Windows starts the new client. This removes the tray shortcut and skips automatic sign-in checks. Reopen Relay to switch again. A failed launch leaves Relay available for recovery.
 
-<img src="docs/Switching.png" alt="Automatic Riot close and stay in tray selected" width="408">
+<img src="docs/Switching.png" alt="Switching options showing Restart Riot and the tray setting" width="408">
 
 The preferences apply when switching between existing accounts. Adding a profile or reopening the selected one does not trigger automatic close or quit. To check Relay's own memory, look for `Relay.exe` on the **Details** tab of Windows Task Manager. A group in **Processes** can include the client that Relay launched.
 
-Relay checks for games when you switch and while a switch is queued. It checks the Windows user, login session, installation path, publisher, process ID and process start time. It uses [Windows Restart Manager](https://learn.microsoft.com/en-us/windows/win32/api/restartmanager/nf-restartmanager-rmshutdown) with zero force flags and only the verified applications registered. If unavailable, it tries a normal window close on an unambiguous verified client window. Canceling a pending switch cannot recall an exit request already sent.
-
-A forced stop is available only for verified Riot Client processes from the original request. Relay checks their identities again, checks for games and patchers before each stop and waits for the actual exit. If a game starts, the warning is canceled. A replacement client, failed verification or insufficient Windows permissions can require a manual exit. Relay never targets a game, lobby, renderer, patcher, Vanguard or an entire process tree.
+For each shutdown, Relay limits targets to the signed Riot Client launcher and client UI in the selected installation. It checks Windows user and session, executable, publisher, process ID and start time. It rechecks for games and patchers before each force action. No process tree, service or renderer is targeted. The Windows Restart Manager shutdown path was removed. If the client changes, has insufficient permissions or fails verification, exit it manually. Canceling a switch cannot recall a close request already sent.
 
 ## Account icons and tags
 
@@ -83,10 +89,10 @@ Run this from the extracted folder in PowerShell.
 Get-FileHash .\Relay.exe -Algorithm SHA256
 ```
 
-Expected SHA-256 for the distributed 1.3.1 executable
+Expected SHA-256 for the distributed 1.3.2 executable
 
 ```text
-5272351ec08ddc3a636cec2ea96ba82589615de58d8aa5fc9031d321d5fc6ca1
+5bcc9531174e7b28ca022feb0e2cd6dc0779b6524133c0454062e6dbe02add6d
 ```
 
 ## Switching and appearance
@@ -155,7 +161,7 @@ The release is a native C++17 Win32 application using Windows system libraries. 
 - From a POSIX shell with Zig, run `./build.sh` to cross-compile. Set `ZIG` to a full executable path if needed. Run `./test.sh` with a C++17 compiler for the portable engine and layout tests.
 - To rebuild the download from the already signed package, use Python 3 with `cryptography` and run `python portable.py --distribution build/dist`. This verifies the signature and guide hash, then exports the repository download and the versioned ZIP. No private key is needed for this step.
 
-The 1.3.1 checks covered 10,000 simulated switches, 1,000 real temporary folder exchanges, 203 portrait entries, 2,961 layouts, 3,000 accent combinations and corrupt preferences. Tests under Windows emulation covered a refusing window, simulated visible and tray-only client requests, stale client identities, a game starting before confirmation or during a stop, default cancellation and a real stop of a disposable test child. A 1.3.0 test build upgraded to 1.3.1 with sample profiles, tags and icons and removed its previous executable. The emulator could not provide a native Restart Manager session for the test client, so the normal request used a test substitute. Live Riot Client behavior and private browser downloads still need verification on Windows.
+The 1.3.2 checks cover 10,000 simulated switches, 1,000 temporary folder exchanges, 203 portrait entries, 3,021 layouts and 3,000 accent combinations. Tests under Windows emulation include a refusing window, one-click force controls, post-game confirmation, stale client IDs, game startup races, simulated Vanguard service transitions and a disposable child process. The signed package was verified by both the previous and current update verifiers. These tests do not reproduce a live League session or prove that VAN 59 is fixed on a particular PC.
 
 ### Artwork
 

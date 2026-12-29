@@ -116,7 +116,7 @@ int main(){
         a.options.autoClose=true;
         a.request=queued;a.waitForExit();render(a);
         TEST(a.exitPlan.status==ExitStatus::manual&&!a.changing());
-        a.act(a.main,askOnce);TEST(a.exitPlan.status==ExitStatus::manual);
+        a.act(a.main,endClient);TEST(a.exitPlan.status==ExitStatus::manual&&!a.exitPlan.forced);
         a.act(a.main,cancelWait);render(a);
         GetWindowTextW(a.tagEdit,draft,100);
         TEST(a.page==Page::form&&a.editing.tags.games==valorant&&W(draft)==L"Friends");
@@ -126,8 +126,8 @@ int main(){
         a.act(a.main,cancelWait);TEST(a.page==Page::home&&a.c.current==2&&!a.gate.waiting);
         a.options.autoClose=false;
         a.request=*a.c.get(1);a.waitForExit();render(a);
-        TEST(a.main.at(a.main.px(340),a.main.px(350))==askOnce);
-        a.act(a.main,askOnce);TEST(a.exitPlan.status==ExitStatus::preparing&&!a.options.autoClose);
+        TEST(a.main.at(a.main.px(340),a.main.px(350))==noAction);
+        a.act(a.main,endClient);TEST(!a.exitPlan.forced&&!a.options.autoClose);
         a.keys(a.main,VK_ESCAPE,noAction);a.onTimer(waitTimer);
         TEST(!a.gate.waiting&&a.exitPlan.status==ExitStatus::manual&&a.page==Page::home&&a.c.current==2);
         puts("SWITCH_OPTIONS_OK");fflush(stdout);
@@ -137,7 +137,7 @@ int main(){
             a.options.autoClose=automatic;
             a.request=*a.c.get(1);a.waitForExit(GameOpen::val);render(a);
             TEST(a.gamePause.game==GameOpen::val);
-            a.act(a.main,askOnce);a.act(a.main,confirmSwitch);
+            a.act(a.main,endClient);a.act(a.main,confirmSwitch);
             TEST(!a.gamePause.confirming&&!a.exitPlan.attempted&&a.c.current==2);
             RunningRiot leagueOpen;leagueOpen.add(L"LeagueClient.exe",12);
             RunningRiot onlyClient;onlyClient.add(L"RiotClientServices.exe",13);
@@ -159,54 +159,52 @@ int main(){
             TEST(a.page==Page::home&&a.c.current==2&&!a.gate.waiting&&!a.request.id);
         }
         puts("POST_GAME_APPROVAL_OK");fflush(stdout);
-        // An inert report from a disposable client. No process action
-        // is possible here. Every affirmative path is interrupted.
-        a.options.autoClose=true;
+        // Synthetic process identities are never passed to a real stop.
+        // The operating-system tests cover the disposable child separately.
         RunningRiot active;active.add(L"RiotClientServices.exe",1234);
-        auto refused=[&](){
-            a.request=*a.c.get(1);a.waitForExit();
-            a.exitPlan.ready=2;
-            a.closeJob=std::make_shared<clientExit::NormalJob>();
-            a.closeJob->stamps={{1234,30000}};
-            a.closeJob->result=CloseResult::sent;
-            a.waitObservation(Result::busy,active);
-            a.exitPlan.sentAt=GetTickCount64()-6500;
-            a.waitObservation(Result::busy,active);
-            render(a);
-        };
-        refused();
-        TEST(a.exitPlan.status==ExitStatus::fallback&&a.main.at(a.main.px(340),a.main.px(353))==endClient);
-        a.act(a.main,endClientYes);TEST(a.exitPlan.status==ExitStatus::fallback);
-        a.act(a.main,endClient);render(a);
-        TEST(a.exitPlan.status==ExitStatus::confirmEnd&&a.main.focus==cancelWait);
-        TEST(a.main.at(a.main.px(340),a.main.px(353))==cancelWait);
-        TEST(a.main.at(a.main.px(132),a.main.px(353))==endClientYes);
-        for(int j=0;j<20;j++)a.waitObservation(Result::busy,active);
-        TEST(a.exitPlan.status==ExitStatus::confirmEnd&&a.c.current==2);
-        a.keys(a.main,VK_RETURN,noAction);
-        TEST(a.page==Page::home&&a.askedClients.empty()&&!a.closeJob&&a.c.current==2);
-        render(a);bool hasTray=false;for(auto& h:a.main.hits)hasTray|=h.id==trayToggle;
-        TEST(hasTray);
-        refused();a.act(a.main,endClient);render(a);
-        auto racing=active;racing.add(L"VALORANT-Win64-Shipping.exe",567);
-        a.waitObservation(Result::busy,racing);
-        a.act(a.main,endClientYes);
-        TEST(a.gamePause.game==GameOpen::val&&a.exitPlan.status==ExitStatus::blocked);
-        a.waitObservation(Result::busy,active);a.waitObservation(Result::busy,active);render(a);
-        TEST(a.gamePause.confirming&&a.main.focus==cancelWait);
-        a.act(a.main,endClientYes);TEST(a.gamePause.confirming);
-        a.act(a.main,cancelWait);
-        refused();a.act(a.main,endClient);render(a);
+        for(bool automatic:{false,true}){
+            a.options.autoClose=automatic;
+            a.request=*a.c.get(1);a.waitForExit();a.askedClients={{1234,30000}};render(a);
+            TEST(a.canForce()&&a.main.focus==cancelWait);
+            TEST(a.main.at(a.main.px(345),a.main.px(355))==endClient);
+            TEST(a.main.at(a.main.px(115),a.main.px(355))==cancelWait);
+            int choices=0;for(auto h:a.main.hits)if(h.y>100)++choices;
+            TEST(choices==2);
+            a.route(a.main.h,WM_LBUTTONDBLCLK,0,MAKELPARAM(a.main.px(345),a.main.px(355)));
+            TEST(!a.main.pressed&&!a.exitPlan.forced);
+            a.keys(a.main,VK_RETURN,noAction);
+            TEST(a.page==Page::home&&a.askedClients.empty()&&a.c.current==2);
+            a.request=*a.c.get(1);a.waitForExit();a.askedClients={{1234,30000}};
+            auto playing=active;playing.add(L"VALORANT-Win64-Shipping.exe",43);
+            a.waitObservation(Result::busy,playing);render(a);
+            TEST(!a.canForce()&&a.askedClients.empty());
+            TEST(a.main.at(a.main.px(345),a.main.px(355))==noAction);
+            a.act(a.main,endClient);TEST(!a.exitPlan.forced);
+            a.waitObservation(Result::busy,active);a.waitObservation(Result::busy,active);
+            TEST(a.gamePause.confirming);
+            a.askedClients={{1234,30000}};a.exitPlan.begin(automatic);render(a);
+            TEST(a.canForce()&&a.gamePause.confirming&&a.main.focus==cancelWait);
+            TEST(a.main.at(a.main.px(345),a.main.px(355))==endClient);
+            a.act(a.main,confirmSwitch);TEST(a.gamePause.confirming&&!a.exitPlan.forced);
+            a.act(a.main,cancelWait);TEST(a.page==Page::home);
+        }
+        a.request=*a.c.get(1);a.waitForExit();a.askedClients={{1234,30000}};
         RunningRiot other;other.add(L"RiotClientServices.exe",999);
-        a.waitObservation(Result::busy,other);a.act(a.main,endClientYes);
-        TEST(a.exitPlan.status==ExitStatus::unverified);
+        a.waitObservation(Result::busy,other);a.act(a.main,endClient);
+        TEST(a.exitPlan.status==ExitStatus::unverified&&!a.canForce()&&!a.exitPlan.forced);
         a.act(a.main,cancelWait);
-        a.request=*a.c.get(1);a.waitForExit();
-        auto pending=std::make_shared<clientExit::NormalJob>();
-        a.closeJob=pending;a.jobSince=GetTickCount64();
+        a.request=*a.c.get(2);a.restartOnly=true;a.waitForExit();a.askedClients={{1234,30000}};render(a);
+        TEST(!a.changing()&&a.canClose()&&a.safeToClose()&&a.canForce());
+        a.waitObservation(Result::ok,{});render(a);
+        TEST(!a.canForce()&&a.exitPlan.status==ExitStatus::settling&&a.c.current==2);
+        TEST(a.relaunch.samples==1);
+        a.waitObservation(Result::busy,active);TEST(!a.relaunch.samples);
         a.act(a.main,cancelWait);
-        TEST(pending->canceled&&a.page==Page::home&&a.c.current==2);
-        puts("END_CONFIRMATION_OK");fflush(stdout);
+        TEST(a.page==Page::home&&!a.restartOnly&&a.c.current==2);
+        a.act(a.main,prefs);a.act(a.main,switchOptions);render(a);
+        TEST(a.main.at(a.main.px(181),a.main.px(575))==restartRiot);
+        a.act(a.main,back);a.act(a.main,back);render(a);
+        puts("DIRECT_FORCE_AND_RESTART_OK");fflush(stdout);
         a.popup();UpdateWindow(a.fly.h);TEST(a.fly.at(a.fly.px(40),a.fly.px(80))==pickBase);
         a.act(a.fly,openApp);TEST(IsWindowVisible(a.main.h));
         Catalog saved;TEST(a.disk.read(saved)&&saved.theme==2&&saved.current==2&&saved.get(2)->verified);

@@ -84,32 +84,31 @@ int main(){
             mv.switching(SwitchPrefs{au,quitAfter},tray);m.check(mv);++pages;
         }
         for(auto game:{GameOpen::val,GameOpen::leagueLobby,GameOpen::leagueGame,GameOpen::both,GameOpen::other})
-        for(bool known:{false,true})for(bool automatic:{false,true})for(bool confirm:{false,true}){
+        for(bool known:{false,true})for(bool force:{false,true})for(bool confirm:{false,true}){
             Account target;target.name=L"Afterglow";target.id=known?2:0;target.region=1;
             GamePause pause;pause.observe(game);pause.confirming=confirm;
-            Audit u(width,399);View uv(u);
-            uv.waiting(target,automatic?ExitStatus::preparing:ExitStatus::manual,known,pause);
-            u.check(uv);int yes=0,no=0;
+            Audit u(width,399);View uv(u);uv.waiting(target,ExitStatus::manual,known,pause,force);
+            u.check(uv);int yes=0,no=0,stop=0;
             for(auto hit:uv.hits){
-                assert(hit.id!=askOnce);
                 if(hit.id==confirmSwitch)++yes;
                 if(hit.id==cancelWait)++no;
+                if(hit.id==endClient)++stop;
             }
-            assert(yes==int(confirm)&&no==1);++pages;
+            assert(yes+stop==int(confirm)&&stop==int(known&&confirm&&force)&&no==1);++pages;
         }
-        for(bool canAsk:{false,true})for(auto reason:{ExitStatus::manual,ExitStatus::preparing,
-                ExitStatus::blocked,ExitStatus::requested,ExitStatus::fallback,ExitStatus::confirmEnd,
-                ExitStatus::ending,ExitStatus::unverified,ExitStatus::denied,ExitStatus::helpers}){
-            Audit u(width,399);View uv(u);uv.waiting(Account{},reason,canAsk);u.check(uv);
-            int count=0,ask=0,confirm=0;
+        for(bool enabled:{false,true})for(bool restarting:{false,true})
+        for(auto reason:{ExitStatus::manual,ExitStatus::preparing,ExitStatus::blocked,
+                ExitStatus::requested,ExitStatus::fallback,ExitStatus::ending,ExitStatus::unverified,
+                ExitStatus::denied,ExitStatus::helpers,ExitStatus::settling}){
+            Audit u(width,399);View uv(u);uv.waiting(Account{},reason,true,{},enabled,restarting);u.check(uv);
+            int count=0,no=0;
             for(auto hit:uv.hits){
-                if(hit.id==askOnce)++count;
-                if(hit.id==endClient){assert(hit.x>244);++ask;}
-                if(hit.id==endClientYes){assert(hit.x+hit.w<244);++confirm;}
+                if(hit.id==endClient)++count;
+                if(hit.id==cancelWait)++no;
+                if(hit.y>100)assert(hit.id==endClient||hit.id==cancelWait);
             }
-            assert(count==int(canAsk&&reason==ExitStatus::manual));
-            assert(ask==int(canAsk&&reason==ExitStatus::fallback));
-            assert(confirm==int(canAsk&&reason==ExitStatus::confirmEnd));++pages;
+            ExitPlan plan;plan.status=reason;
+            assert(no==1&&count==int(enabled&&plan.available()));++pages;
         }
     }
     std::cout<<pages<<" page layouts and 3,000 custom color combinations passed.\n";

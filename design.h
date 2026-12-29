@@ -33,7 +33,7 @@ enum Action{
     runCheck,detectToggle,markMfa,clearMark,customColor,selfTest,updateNow,updateFile,
     tagField,filterTags,switchOptions,
     themeBase=30,swatchBase=35,colorBase=50,regionBase=75,gameBase=82,chooseIcon=84,championTab,agentTab,searchField,clearSearch,
-    manualMode=90,automaticMode,stayMode,quitMode,askOnce,confirmSwitch,endClient,endClientYes,
+    manualMode=90,automaticMode,stayMode,quitMode,restartRiot,confirmSwitch,endClient,
     pickBase=100,editBase=200,tileBase=300
 };
 struct View{
@@ -286,7 +286,7 @@ struct View{
         btn(selfTest,186,583,137,37,L"Check setup");btn(back,364,583,122,37,L"Done",true);
     }
     static constexpr int optionsHeight=615;
-    void switching(const SwitchPrefs& p,bool tray){
+    void switching(const SwitchPrefs& p,bool tray,bool hasAccount=true){
         title(L"Switching options");
         auto choice=[&](int id,int y,const W& name,const W& detail,bool on){
             bool over=hit(id,24,y,462,69,10);
@@ -297,15 +297,18 @@ struct View{
             g.label(68,y+46,404,detail,13,false,sub);
         };
         g.label(24,139,460,L"Before switching accounts",16,true,hi);
-        choice(manualMode,160,L"Wait for me",L"Exit Riot yourself when you’re ready.",!p.autoClose);
-        choice(automaticMode,237,L"Ask Riot to exit",L"After a game closes, confirm before Relay acts.",p.autoClose);
-        g.label(24,327,464,L"If Riot stays open, you can confirm a manual stop.",13,false,sub);
+        choice(manualMode,160,L"Wait for me",L"Exit from Riot’s tray or choose Force end client.",!p.autoClose);
+        choice(automaticMode,237,L"Ask Riot to exit",L"Try closing Riot’s window once, if available.",p.autoClose);
+        g.label(24,327,464,L"Force end client is always manual. It can stop downloads.",13,false,sub);
         rule(351);
         g.label(24,379,460,L"After a successful switch",16,true,hi);
         choice(stayMode,400,tray?L"Stay in tray":L"Keep Relay open",
                tray?L"Keep quick switching and release cached icons.":L"Enable Close to tray on the accounts screen to hide.",!p.quitAfter);
         choice(quitMode,477,L"Quit Relay",L"Exit completely. No tray icon or sign-in checks.",p.quitAfter);
-        g.label(24,577,300,L"Applies to saved accounts only.",13,false,sub);
+        if(hasAccount){
+            g.label(24,577,85,L"VAN 59?",14,true,sub);
+            btn(restartRiot,113,559,148,36,L"Restart Riot");
+        }
         btn(back,364,559,122,36,L"Done",true);
     }
     static int formH(bool editing){return editing?652:608;}
@@ -406,11 +409,19 @@ struct View{
             art(i,x,602,36);
         }
     }
-    void waiting(const Account& dest,ExitStatus status=ExitStatus::manual,bool canAsk=false,
-                 const GamePause& pause={}){
+    void waiting(const Account& dest,ExitStatus status=ExitStatus::manual,bool clientAction=false,
+                 const GamePause& pause={},bool forceReady=false,bool restart=false,const W& vanguard={}){
         heading(false);art(dest.iconId,229,86,52);
-        if(pause.confirming||pause.game!=GameOpen::none){
-            const wchar_t* title=L"Game is still open";
+        const bool inGame=pause.game!=GameOpen::none&&!pause.confirming;
+        const bool force=clientAction&&forceReady&&!inGame&&
+            (status==ExitStatus::manual||status==ExitStatus::preparing||
+             status==ExitStatus::requested||status==ExitStatus::fallback);
+        const wchar_t* title=L"Riot Client is open";
+        const wchar_t* top=L"To exit normally, choose Exit from Riot’s tray menu.";
+        const wchar_t* bottom=restart?L"Relay will reopen Riot on the same account.":
+            L"Relay will open the selected account once Riot exits.";
+        if(inGame){
+            title=L"Game is still open";
             switch(pause.game){
                 case GameOpen::leagueGame:title=L"League of Legends is open";break;
                 case GameOpen::leagueLobby:title=L"League Client is open";break;
@@ -418,51 +429,28 @@ struct View{
                 case GameOpen::both:title=L"League and VALORANT are open";break;
                 default:break;
             }
-            bool add=!dest.id;
-            if(pause.confirming)title=add?L"Still want to add this account?":L"Still want to switch?";
-            g.label(24,170,462,title,23,true,hi,true);
-            g.label(24,204,462,dest.name+L"   /   "+regions[dest.region],16,true,mint,true);
-            if(pause.confirming){
-                g.label(24,246,462,L"The game is closed. Your current profile is unchanged.",14,false,sub,true);
-                const wchar_t* info=status==ExitStatus::manual?
-                    L"If Riot is still open, exit it after confirming.":
-                    L"Relay will check for games again before continuing.";
-                g.label(24,273,462,info,14,false,sub,true);
-                btn(cancelWait,63,335,180,38,L"Cancel");
-                btn(confirmSwitch,255,335,192,38,add?L"Continue setup":L"Yes, switch",true);
-            }else{
-                g.label(24,246,462,L"Finish playing and close the game and its lobby.",14,false,sub,true);
-                g.label(24,273,462,L"Relay will ask you to confirm before continuing.",14,false,hi,true);
-                btn(cancelWait,169,335,172,38,L"Cancel switch");
-            }
-            return;
-        }
-        const wchar_t* title=L"Waiting for Riot to exit";
-        const wchar_t* top=L"Finish your game. Right-click Riot’s tray icon and";
-        const wchar_t* bottom=L"choose Exit. Stay signed in to keep this profile.";
-        if(status==ExitStatus::preparing){
-            title=L"Checking the Riot Client";
-            top=L"Relay will ask the client to exit if it’s safe.";
-            bottom=L"Your game will stay open.";
+            top=L"Finish playing and close the game and its lobby.";
+            bottom=L"Relay will ask before continuing.";
+        }else if(pause.confirming){
+            title=restart?L"Still want to restart Riot?":dest.id?L"Still want to switch?":L"Still want to add this account?";
+            top=L"The game is closed. Your current profile is unchanged.";
+            bottom=force?(restart?L"Force end client will close and reopen Riot.":L"Force end client will close Riot and switch accounts."):
+                L"Relay will check for games again before continuing.";
+        }else if(status==ExitStatus::settling){
+            title=L"Riot Client closed";
+            top=L"Waiting for shutdown to finish before reopening Riot.";
+            bottom=L"Checking Vanguard’s status without changing it.";
         }else if(status==ExitStatus::blocked){
-            title=L"Waiting for a game or update";
+            title=L"Waiting for Riot";
             top=L"A game or an update may still be active.";
-            bottom=L"Relay will wait before asking Riot to exit.";
+            bottom=L"Relay will wait until it finishes.";
         }else if(status==ExitStatus::requested){
-            title=L"Asked Riot to exit";
-            top=L"Waiting for Riot to finish closing, even in the tray.";
-            bottom=L"Cancel stops the switch. Riot may still close.";
+            title=L"Waiting for Riot to exit";
         }else if(status==ExitStatus::fallback){
             title=L"Riot is still running";
-            top=L"Right-click Riot’s tray icon and choose Exit.";
-            bottom=L"Or choose End Riot Client to review a forced stop.";
-        }else if(status==ExitStatus::confirmEnd){
-            title=L"End Riot Client?";
-            top=L"This will force the Riot Client to stop.";
-            bottom=L"Downloads may stop and unsaved changes may be lost.";
         }else if(status==ExitStatus::ending){
-            title=L"Waiting for Riot to stop";
-            top=L"Windows is closing the verified client processes.";
+            title=L"Closing Riot Client";
+            top=L"Windows is stopping the verified client processes.";
             bottom=L"Your profile stays in place until they exit.";
         }else if(status==ExitStatus::unverified){
             title=L"Couldn’t verify the client";
@@ -479,26 +467,22 @@ struct View{
         }
         g.label(24,170,462,title,23,true,hi,true);
         g.label(24,204,462,dest.name+L"   /   "+regions[dest.region],16,true,mint,true);
-        g.label(24,249,462,top,14,false,sub,true);
-        bool confirm=canAsk&&status==ExitStatus::confirmEnd;
-        g.label(24,270,462,bottom,14,confirm,confirm?warning:sub,true);
-        if(confirm){
-            g.label(24,302,462,L"Relay will check for games again first.",14,false,hi,true);
-            // The second action is on the opposite side, so a double-click
-            // on the first prompt cannot confirm an abrupt termination.
-            btn(endClientYes,65,335,172,38,L"Yes, end client");
-            btn(cancelWait,247,335,198,38,L"Cancel switch",true);
-            return;
-        }
-        g.label(24,302,462,L"Relay will switch and reopen the client for you.",14,false,hi,true);
-        if(canAsk&&status==ExitStatus::fallback){
-            btn(cancelWait,65,335,172,38,L"Cancel switch");
-            btn(endClient,247,335,198,38,L"End Riot Client…");
-            return;
-        }
-        bool offer=canAsk&&status==ExitStatus::manual;
-        btn(cancelWait,offer?65:169,335,172,38,L"Cancel switch");
-        if(offer)btn(askOnce,247,335,198,38,L"Ask Riot to exit",true);
+        g.label(24,246,462,top,14,false,sub,true);
+        g.label(24,270,462,bottom,14,false,sub,true);
+        if(status==ExitStatus::settling&&!vanguard.empty()&&!inGame&&!pause.confirming)
+            g.label(18,302,474,vanguard,13,true,mint,true);
+        if(force)g.label(18,302,474,L"Forcing an exit can interrupt downloads or lose changes.",13,true,warning,true);
+        const wchar_t* cancel=restart?L"Cancel restart":L"Cancel switch";
+        if(pause.confirming&&!force){
+            btn(cancelWait,63,335,180,38,cancel);
+            btn(confirmSwitch,255,335,192,38,restart?L"Restart Riot":dest.id?L"Yes, switch":L"Continue setup",true);
+        }else if(clientAction){
+            btn(cancelWait,56,335,184,38,cancel);
+            bool over=force&&hit(endClient,252,335,202,38,8);
+            C danger=hi==0xf5f7fa?0xff9096:0xa71c35;
+            g.box(252,335,202,38,8,force?mix(bg,danger,over?21:10):panel,force?mix(bg,danger,52):edge);
+            g.label(252,354,202,L"Force end client",14,true,force?danger:dim,true);
+        }else btn(cancelWait,169,335,172,38,L"Cancel switch");
     }
     void archived(const std::vector<Row>& rows,int offset){
         title(L"Archived accounts");

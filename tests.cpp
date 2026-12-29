@@ -205,18 +205,51 @@ void switchOptions(){
         p.record(CloseResult::sent,22400);assert(!p.due(r,24000)&&p.status==ExitStatus::requested);
         assert(!p.due(r,28000)&&p.status==ExitStatus::fallback&&!p.due(r,50000));
     }
-    p.begin(true);assert(!p.due(r,0)&&p.due(r,800));p.record(CloseResult::unsafe,800);
-    assert(!p.due(r,1600)&&p.status==ExitStatus::unverified&&!p.confirmEnding());
-    p.begin(true);int attempts=0;
-    for(Time t=0;t<60000;t+=800)if(p.due(r,t)){++attempts;p.record(CloseResult::noWindow,t);}
-    assert(attempts==1&&p.status==ExitStatus::fallback&&!p.authorizeOnce(1110));
-    assert(p.confirmEnding()&&!p.confirmEnding());
-    for(Time t=0;t<60000;t+=800)assert(!p.due(r,t)&&p.status==ExitStatus::confirmEnd);
-    p.interrupt();assert(!p.authorizeOnce(15000));
-    assert(!p.due(r,15800)&&!p.confirmEnding()&&!p.due(r,16600));
-    assert(p.confirmEnding()&&p.authorizeOnce(17000)&&!p.authorizeOnce(17100));
-    assert(!p.due(r,18000)&&p.status==ExitStatus::ending);
-    assert(!p.due(r,24000)&&p.status==ExitStatus::denied&&!p.confirmEnding());
+    for(auto name:{L"vgtray.exe",L"vgc.exe",L"vgk.exe",L"vgk.sys",L"Riot Vanguard.exe",L"VGC.EXE"}){
+        RunningRiot v;v.add(name,42);
+        assert(!v.busy&&!v.canRequest()&&!v.blocked&&v.game==GameOpen::none);
+    }
+    for(bool automatic:{true,false}){
+        p.begin(automatic);assert(p.available()&&p.authorizeOnce(1));
+        assert(!p.authorizeOnce(2)&&!p.due(r,3)&&p.status==ExitStatus::ending);
+        assert(!p.due(r,6600)&&p.status==ExitStatus::denied&&!p.available());
+        p.interrupt();assert(p.available()&&!p.forced);
+        auto blocked=r;blocked.add(L"RiotGamesPatcher.exe",42);
+        assert(!p.due(blocked,6800)&&!p.authorizeOnce(6900));
+        assert(!p.due(r,7100)&&p.available());
+        assert(!p.due({},7400)&&!p.available());
+    }
+    for(auto outcome:{CloseResult::noWindow,CloseResult::unsafe,CloseResult::sent}){
+        int attempts=0;p.begin(true);
+        for(Time t=0;t<60000;t+=500)if(p.due(r,t)){++attempts;p.record(outcome,t);}
+        assert(attempts==1&&p.status==ExitStatus::fallback&&p.available()&&!p.forced);
+        assert(p.authorizeOnce(61000)&&!p.authorizeOnce(62000));
+    }
+    RelaunchGate gate;
+    VgSnapshot running{VgState::running,VgState::running};
+    VgSnapshot stopping{VgState::changing,VgState::running};
+    VgSnapshot silent{VgState::stopped,VgState::stopped};
+    for(auto value:{running,silent,VgSnapshot{}}){
+        for(bool force:{true,false}){
+            gate.reset();
+            Time delay=force?2500:1500;
+            for(Time t=0;t<delay;t+=500)assert(gate.observe(t,force,value,value)==Relaunch::wait);
+            assert(gate.observe(delay,force,value,value)==Relaunch::ready);
+        }
+    }
+    gate.reset();
+    for(Time t=0;t<15000;t+=500)assert(gate.observe(t,false,running,stopping)==Relaunch::wait);
+    assert(gate.observe(15000,false,running,stopping)==Relaunch::timeout);
+    gate.reset();
+    for(Time t=0;t<4000;t+=500)assert(gate.observe(t,false,running,silent)==Relaunch::wait);
+    assert(gate.observe(4000,false,running,silent)==Relaunch::ready);
+    gate.reset();
+    for(Time t=0;t<2500;t+=500)assert(gate.observe(t,false,running,stopping)==Relaunch::wait);
+    assert(gate.observe(2500,false,running,running)==Relaunch::wait);
+    assert(gate.observe(3000,false,running,running)==Relaunch::wait);
+    assert(gate.observe(3500,false,running,running)==Relaunch::ready);
+    gate.reset();assert(gate.observe(5000,false,running,running)==Relaunch::wait);
+    std::cout<<"Vanguard exclusion, state transitions and restart delays passed.\n";
     Stamps known={{1,101},{2,102}};
     assert(covered(known,r)&&includes(known,{1,101})&&!includes(known,{1,103}));
     assert(!includes({{0,10}},{0,10})&&!includes({{1,0}},{1,0}));
@@ -225,7 +258,7 @@ void switchOptions(){
     assert(!covered({},r));
     p.begin(true);RunningRiot helper;helper.add(L"RiotClientUxRender.exe",20);
     for(Time t=0;t<60000;t+=800)assert(!p.due(helper,t));
-    assert(p.status==ExitStatus::helpers&&!p.confirmEnding());
+    assert(p.status==ExitStatus::helpers&&!p.available());
     p.begin(true);assert(!p.due(r,0));p.begin(false);
     assert(!p.due(r,800)&&!p.attempted&&p.status==ExitStatus::manual);
     std::cout<<"Switch preferences, shutdown guards, cancellation, refusal and timeout passed.\n";

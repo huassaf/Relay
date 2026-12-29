@@ -7,6 +7,7 @@
 #include <ctime>
 #include "prompt_check.h"
 #include "client_exit.h"
+#include "vanguard.h"
 
 namespace relay {
 constexpr wchar_t winClass[]=L"Relay.ProfileSwitcher.9B15448D";
@@ -66,11 +67,15 @@ struct App {
     WaitGate gate;
     SwitchPrefs options;
     ExitPlan exitPlan;
-    std::shared_ptr<clientExit::NormalJob> closeJob;
     Stamps askedClients;
-    Time jobSince=0;
+    RelaunchGate relaunch;
+    VgSnapshot vgStart{},vgBefore{},vgAfter{};
+    bool vgHistory=false,restartOnly=false;
     GamePause gamePause;
     bool changing()const{return switchingProfile(c.current,request.id);}
+    bool canClose()const{return changing()||(restartOnly&&c.current&&request.id==c.current);}
+    bool canForce()const{return canClose()&&!askedClients.empty()&&exitPlan.available()&&
+        (gamePause.game==GameOpen::none||gamePause.confirming);}
     std::vector<Row> rows,trayRows,hiddenRows;
     std::vector<Id> ids,trayIds,hiddenIds;
     WPARAM generation=0;
@@ -214,8 +219,9 @@ struct App {
                     v.form(editing,c.items.empty(),a&&a->id==c.current,scanning,
                         detail.empty()&&a?describe(*a):detail,GetFocus()==edit?field:GetFocus()==tagEdit?tagField:noAction);
                 }else if(page==Page::settings)v.settings(c,launcher(),int(hiddenRows.size()),download.active(),updates::version());
-                else if(page==Page::switching)v.switching(options,c.tray);
-                else if(page==Page::waiting)v.waiting(request,exitPlan.status,changing(),gamePause);
+                else if(page==Page::switching)v.switching(options,c.tray,c.current!=0);
+                else if(page==Page::waiting)v.waiting(request,exitPlan.status,canClose(),gamePause,canForce(),restartOnly,
+                    relaunch.samples?vgSummary(relaunch.last):W{});
                 else if(page==Page::archived)v.archived(hiddenRows,s.offset);
                 else v.home(rows,s.offset,c.tray,filter);
                 s.hits=std::move(v.hits);
@@ -362,6 +368,7 @@ struct App {
         for(auto& a:c.items)if(!engine.healthy(a.id)){message+=L"\nCheck folder for "+a.name+L" (slot "+std::to_wstring(a.id)+L")";issues++;}
         if(!issues)message+=L"\nProfile folders  —  "+std::to_wstring(c.items.size())+L" checked";
         message+=L"\n\nThis uses temporary folders. It cannot confirm your sign-in. For login prompts, open Riot and choose Check now in the selected account.";
+        message+=vgDetails(readVanguard(),vgHistory,vgBefore,vgAfter);
         note(message,!test||!signedClient||issues);
     }
     void stopDownload(){
@@ -430,95 +437,118 @@ struct App {
         if(created)why+=L"\n\nThe new profile is saved. Choose it again to finish setup.";
         note(why,true);
     }
-    void stopJob(){
-        if(closeJob)closeJob->canceled=true;
-        closeJob.reset();
-    }
     void clearExit(){
-        stopJob();askedClients.clear();exitPlan.begin(false);
+        askedClients.clear();exitPlan.begin(false);relaunch.reset();
     }
     void cancelRequest(){
-        KillTimer(main.h,waitTimer);gate.cancel();clearExit();gamePause={};
+        KillTimer(main.h,waitTimer);gate.cancel();clearExit();gamePause={};restartOnly=false;
         if(!request.id){editing=request;view(Page::form);}else home();
         request={};
     }
-    bool pausedForGame(GameOpen current){
+    bool safeToClose(){
+        return canClose()&&engine.healthy(c.current)&&engine.healthy(request.id)&&!c.pending;
+    }
+    void identifyClients(const RunningRiot& report){
+        if(!canClose()||!report.canRequest()||exitPlan.forced)return;
+        if(!askedClients.empty()){
+            if(!covered(askedClients,report))exitPlan.status=ExitStatus::unverified;
+            return;
+        }
+        if(exitPlan.status==ExitStatus::unverified)return;
+        if(safeToClose())askedClients=clientExit::inspect(launcher(),report);
+        if(askedClients.empty())exitPlan.status=ExitStatus::unverified;
+    }
+    void focusCancel(){
+        main.clear();main.focus=cancelWait;main.refresh();
+    }
+    bool pausedForGame(GameOpen current,const RunningRiot* report=nullptr){
         if(gamePause.confirming)return true;
         GameOpen prior=gamePause.game;
         if(!gamePause.observe(current))return false;
-        gate.clear=0;stopJob();exitPlan.interrupt();
+        gate.clear=0;relaunch.reset();askedClients.clear();exitPlan.interrupt();
         if(gamePause.confirming){
-            // A prompt has no countdown. Stale timer messages are ignored.
-            KillTimer(main.h,waitTimer);main.clear();main.focus=cancelWait;
-            restore();main.refresh();
-        }else if(gamePause.game!=prior){
-            main.clear();main.refresh();
-        }
+            // The post-game question has no countdown. If Riot is still
+            // open the explicit Force button doubles as the confirmation.
+            KillTimer(main.h,waitTimer);
+            if(report)identifyClients(*report);
+            focusCancel();restore();
+        }else if(gamePause.game!=prior)focusCancel();
         return true;
     }
-    void waitForExit(GameOpen game=GameOpen::none){
+    bool startWaitTimer(){
+        if(SetTimer(main.h,waitTimer,500,nullptr))return true;
+        cancelRequest();note(L"Could not start a wait. Exit Riot and try again.",true);return false;
+    }
+    void waitForExit(GameOpen game=GameOpen::none,const RunningRiot* first=nullptr){
         gate.waiting=true;gate.clear=0;
         if(page!=Page::waiting){
-            gamePause={};clearExit();exitPlan.begin(changing()&&options.autoClose);
-            view(Page::waiting);restore();
+            gamePause={};clearExit();exitPlan.begin(canClose()&&(restartOnly||options.autoClose));
+            vgStart=readVanguard();
+            if(first&&game==GameOpen::none){
+                if(!first->busy)exitPlan.status=ExitStatus::settling;
+                else if(first->blocked)exitPlan.status=ExitStatus::blocked;
+                else if(first->clients.empty())exitPlan.status=ExitStatus::helpers;
+                else identifyClients(*first);
+            }
+            view(Page::waiting);restore();focusCancel();
         }
         if(game!=GameOpen::none)pausedForGame(game);
-        if(gamePause.confirming)return;
-        if(!SetTimer(main.h,waitTimer,800,nullptr)){cancelRequest();note(L"Could not start a wait. Exit Riot and try again.",true);}
+        if(!gamePause.confirming)startWaitTimer();
     }
-    bool safeToClose(){
-        return changing()&&engine.healthy(c.current)&&engine.healthy(request.id)&&!c.pending;
-    }
-    void endAfterConsent(){
-        // The button handler has consumed a single confirmation. There is
-        // no path from a timer or a game-approval click to this action.
+    void forceOnce(){
+        if(!canForce())return;
+        if(gamePause.confirming){
+            if(!gamePause.approve()||!startWaitTimer())return;
+        }
+        if(!exitPlan.authorizeOnce(GetTickCount64()))return;
         GameOpen late=GameOpen::none;
-        auto result=safeToClose()?clientExit::endConfirmed(launcher(),askedClients,late)
+        auto result=safeToClose()?clientExit::forceClient(launcher(),askedClients,late)
                                  :clientExit::EndResult::unsafe;
-        if(result==clientExit::EndResult::blocked)exitPlan.status=ExitStatus::blocked;
+        if(result==clientExit::EndResult::blocked){
+            askedClients.clear();exitPlan.interrupt();exitPlan.status=ExitStatus::blocked;
+        }
         if(result==clientExit::EndResult::unsafe)exitPlan.status=ExitStatus::unverified;
         if(result==clientExit::EndResult::denied)exitPlan.status=ExitStatus::denied;
-        main.clear();main.refresh();gate.clear=0;
+        gate.clear=0;relaunch.reset();focusCancel();
         if(late!=GameOpen::none)pausedForGame(late);
     }
     void waitObservation(Result q,const RunningRiot& report){
         if(page!=Page::waiting||gamePause.confirming)return;
         if(q==Result::scanError){cancelRequest();restore();note(explain(q),true);return;}
-        auto prior=exitPlan.status;
-        auto nowMs=GetTickCount64();
-        GameOpen observed=report.game;
-        if(closeJob){
-            auto state=closeJob->result.load();
-            if(state!=CloseResult::pending){
-                observed=combineGames(observed,closeJob->late);
-                if(state==CloseResult::sent||state==CloseResult::noWindow)
-                    askedClients=closeJob->stamps;
-                closeJob.reset();exitPlan.record(state,nowMs);
-            }else if(report.blocked||!report.busy||nowMs-jobSince>=12000){
-                stopJob();
-                exitPlan.record(report.blocked?CloseResult::blocked:CloseResult::unsafe,nowMs);
+        if(pausedForGame(report.game,&report))return;
+        const auto prior=exitPlan.status;
+        const bool hadButton=canForce();
+        const auto ms=GetTickCount64();
+        if(q==Result::ok){
+            // Wait for every client/helper to vanish. Only query Vanguard
+            // during this short settling period, never as a background poll.
+            exitPlan.status=ExitStatus::settling;
+            auto state=readVanguard();
+            if(!relaunch.samples||state.service!=relaunch.last.service||state.driver!=relaunch.last.driver)
+                main.refresh();
+            auto next=relaunch.observe(ms,exitPlan.forced,vgStart,state);
+            if(next==Relaunch::timeout){
+                cancelRequest();restore();
+                note(L"Vanguard is still changing state. Relay left your profile in place. Let Windows finish, then try again.",true);return;
+            }
+            if(gate.consume(q)&&next==Relaunch::ready){
+                vgBefore=vgStart;vgAfter=state;vgHistory=true;finishRequest();return;
+            }
+        }else{
+            gate.consume(q);relaunch.reset();
+            if(canClose()){
+                identifyClients(report);
+                if(exitPlan.due(report,ms)){
+                    GameOpen late=GameOpen::none;
+                    auto result=safeToClose()?clientExit::askWindow(report,launcher(),askedClients,late)
+                                             :CloseResult::unsafe;
+                    exitPlan.record(result,ms);
+                    if(late!=GameOpen::none){pausedForGame(late);return;}
+                }
             }
         }
-        if(pausedForGame(observed))return;
-        if(exitPlan.status==ExitStatus::confirmEnd){
-            // A game, updater or change of client invalidates the prompt.
-            // Never act on a replacement client or a stale dialog.
-            if(report.blocked)exitPlan.interrupt();
-            else if(!report.clients.empty()&&!covered(askedClients,report))
-                exitPlan.status=ExitStatus::unverified;
-            else if(!report.clients.empty())return;
-            else exitPlan.status=ExitStatus::helpers;
-        }
-        if(gate.consume(q)){finishRequest();return;}
-        if(!changing())return;
-        if(!closeJob&&exitPlan.due(report,nowMs)){
-            if(safeToClose())closeJob=clientExit::NormalJob::begin(launcher(),report);
-            if(closeJob)jobSince=nowMs;
-            else exitPlan.record(CloseResult::unsafe,nowMs);
-        }
-        if(exitPlan.status==ExitStatus::fallback&&!covered(askedClients,report))
-            exitPlan.status=report.clients.empty()?ExitStatus::helpers:ExitStatus::unverified;
-        if(prior!=exitPlan.status){main.clear();main.refresh();}
+        if(hadButton!=canForce())focusCancel();
+        else if(prior!=exitPlan.status)main.refresh();
     }
     void waitTick(){
         if(page!=Page::waiting||gamePause.confirming)return;
@@ -526,14 +556,14 @@ struct App {
         waitObservation(q,report);
     }
     void approveSwitch(){
-        if(page!=Page::waiting||!gamePause.approve())return;
-        main.clear();main.refresh();
+        if(page!=Page::waiting||canForce()||!gamePause.approve())return;
+        focusCancel();
         waitForExit();
-        waitTick(); // Fresh scan, including games started while the prompt was open.
+        waitTick();
     }
     void launched(bool switched,bool wasWaiting){
         auto action=afterLaunch(options,switched,c.tray&&trayAdded,wasWaiting,true);
-        request={};clearExit();gamePause={};
+        request={};clearExit();gamePause={};restartOnly=false;
         if(action==AfterLaunch::quit){
             stopChecks();
             DestroyWindow(main.h);
@@ -554,10 +584,15 @@ struct App {
             cancelRequest();restore();
             note(L"Relay could not confirm the Riot Games signature on RiotClientServices.exe. Check the location in Settings. Your profile was left in place.",true);return;
         }
-        if(!request.id||request.id!=c.current){
+        if(!request.id||request.id!=c.current||restartOnly){
             RunningRiot latest;auto status=checkRunning(&latest);
-            if(status==Result::busy){waitForExit(latest.game);return;}
+            if(status==Result::busy){waitForExit(latest.game,&latest);return;}
             if(status!=Result::ok){showFailure(status);return;}
+            // Also handle manually closed clients. A service can still be
+            // starting or stopping after the last client process has gone.
+            if(canClose()&&readVanguard().transitioning()){
+                waitForExit(GameOpen::none,&latest);return;
+            }
         }
         const bool switchedProfile=changing();
         bool wasWaiting=page==Page::waiting,created=false;
@@ -580,16 +615,17 @@ struct App {
         launchedAt=GetTickCount64();justLaunched=c.current;
         launched(switchedProfile,wasWaiting);
     }
-    void startRequest(Account a){
+    void startRequest(Account a,bool restart=false){
         if(c.pending||page==Page::waiting)return;
         if(launchedAt&&GetTickCount64()-launchedAt<3200){
             if(a.id==justLaunched)return;
             restore();note(L"Riot is still starting. Give it a moment before switching again.");return;
         }
         stopChecks();stopDownload();gamePause={};request=std::move(a);
-        if(request.id&&request.id==c.current){finishRequest();return;}
+        restartOnly=restart&&request.id&&request.id==c.current;
+        if(request.id&&request.id==c.current&&!restartOnly){finishRequest();return;}
         RunningRiot first;Result q=checkRunning(&first);
-        if(q==Result::busy){waitForExit(first.game);return;}
+        if(q==Result::busy){waitForExit(first.game,&first);return;}
         if(q!=Result::ok){showFailure(q);return;}
         finishRequest();
     }
@@ -644,17 +680,8 @@ struct App {
         if(id==closeApp){close();return;}
         if(id==cancelWait&&page==Page::waiting){cancelRequest();return;}
         if(page==Page::waiting){
+            if(id==endClient){forceOnce();return;}
             if(id==confirmSwitch){approveSwitch();return;}
-            if(gamePause.confirming||gamePause.game!=GameOpen::none)return;
-            if(id==endClient&&changing()&&!askedClients.empty()&&exitPlan.confirmEnding()){
-                main.clear();main.focus=cancelWait;main.refresh();return;
-            }
-            if(id==endClientYes&&changing()&&!askedClients.empty()&&exitPlan.authorizeOnce(GetTickCount64())){
-                endAfterConsent();return;
-            }
-            if(id==askOnce&&changing()&&exitPlan.status==ExitStatus::manual){
-                exitPlan.begin(true);main.clear();main.refresh();
-            }
             return;
         }
         if(page==Page::gallery && &s==&main){
@@ -730,6 +757,10 @@ struct App {
             main.refresh();return;
         }
         if(page==Page::switching){
+            if(id==restartRiot){
+                if(auto* current=c.get(c.current))startRequest(*current,true);
+                return;
+            }
             SwitchPrefs next=options;
             if(id==manualMode||id==automaticMode)next.autoClose=id==automaticMode;
             else if(id==stayMode||id==quitMode)next.quitAfter=id==quitMode;
@@ -862,6 +893,11 @@ struct App {
             if(LOWORD(l)==HTCLIENT){SetCursor(LoadCursorW(nullptr,s.hover?IDC_HAND:IDC_ARROW));return TRUE;}
             break;
         case WM_MOUSELEAVE:s.hover=0;s.refresh();return 0;
+        case WM_LBUTTONDBLCLK:
+            // A double-click on a profile must never accept a new force
+            // action at the same position. Distinct clicks stay immediate.
+            if(page==Page::waiting&&s.at(GET_X_LPARAM(l),GET_Y_LPARAM(l))==endClient)return 0;
+            [[fallthrough]];
         case WM_LBUTTONDOWN:
             if(!ready||performing)return 0;
             s.pressed=s.at(GET_X_LPARAM(l),GET_Y_LPARAM(l));s.focus=0;
@@ -947,7 +983,7 @@ struct App {
         small=static_cast<HICON>(LoadImageW(module,MAKEINTRESOURCEW(101),IMAGE_ICON,
              GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR));
         large=static_cast<HICON>(LoadImageW(module,MAKEINTRESOURCEW(101),IMAGE_ICON,48,48,LR_DEFAULTCOLOR));
-        WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.lpfnWndProc=proc;wc.hInstance=module;
+        WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.style=CS_DBLCLKS;wc.lpfnWndProc=proc;wc.hInstance=module;
         wc.hIcon=large;wc.hIconSm=small;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=winClass;
         if(!RegisterClassExW(&wc))return false;
         main.h=CreateWindowExW(WS_EX_APPWINDOW,winClass,titleText,
